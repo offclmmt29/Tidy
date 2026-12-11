@@ -189,6 +189,7 @@ namespace Tidy.UI
 
         public static FrameworkElement Working(TextBlock label)
         {
+            (label.Parent as Panel)?.Children.Remove(label); // the same label is reused while working
             var spin = Spinner(30);
             spin.HorizontalAlignment = HorizontalAlignment.Center;
             label.HorizontalAlignment = HorizontalAlignment.Center;
