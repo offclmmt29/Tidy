@@ -1,1 +1,30 @@
 # Tidy
+
+A small Mac app that sorts a folder into subfolders by file type and finds duplicate files. It runs entirely on your Mac: no internet, no account, no Claude needed.
+
+## Get it
+
+1. Open the [latest release](../../releases/latest) and download **Tidy.dmg**.
+2. Open the DMG and drag **Tidy** onto **Applications**.
+3. The first time only: open Tidy from Applications. macOS says it can't check the app, because it isn't from the App Store. Click **Done**, then open **System Settings > Privacy & Security**, scroll down and click **Open Anyway** next to "Tidy". After that it opens normally.
+
+## What it does
+
+**Sort Folder.** Choose or drop a folder (external drives work too). Tidy shows a preview of every file, with real thumbnails, and where each will go: Images, Adobe Files (.psd, .ai, .indd, .aep, .prproj, .xd, brushes, swatches), Videos, Audio, Documents, Spreadsheets, Presentations, Archives, Installers, Code, Fonts or Others. Files that are exact copies of another go into Duplicates. Nothing moves until you press **Move files**.
+
+**Check Duplicates.** Add two or more folders and press **Compare**. Tidy finds files that are exactly the same, even with different names, in any of them. You click the copy to keep, then **Move extras to Duplicates** moves the others into a Duplicates folder inside the folder they were in.
+
+**Undo** puts the last run back.
+
+## Why it can't lose your files
+
+- There's no delete anywhere in Tidy. Duplicates are only moved into a Duplicates folder for you to check.
+- It never overwrites: if a name is taken, the file gets " (1)" added.
+- It moves files by renaming them. It never copies and then deletes, so a move onto another disk is simply skipped.
+- Every move is written to a hidden log in the folder the moment it happens, so Undo works even after a restart.
+- It refuses your whole home folder, system folders, Applications and Library, and skips hidden files, apps and photo libraries.
+- Duplicates are found by reading the full contents of every possible match (SHA-256), so a file is only called a duplicate if it's truly identical. Big video files are read a piece at a time.
+
+## How it's built
+
+Swift and SwiftUI, macOS 13 or newer, Apple-chip and Intel Macs. GitHub builds it on a Mac, runs the safety tests in `Tests/`, takes screenshots, and attaches `Tidy.dmg` to each release. The file logic is in `Sources/TidyCore`, the window in `Sources/Tidy`.

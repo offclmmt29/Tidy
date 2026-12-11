@@ -1,0 +1,161 @@
+import XCTest
+@testable import TidyCore
+
+final class TidyCoreTests: XCTestCase {
+    var dir: URL!
+
+    override func setUpWithError() throws {
+        dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("tidy-tests-\(UUID().uuidString)", isDirectory: true)
+            .resolvingSymlinksInPath()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        dir = URL(fileURLWithPath: Safety.normalized(dir), isDirectory: true)
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: dir)
+    }
+
+    @discardableResult
+    func write(_ rel: String, _ text: String, in base: URL? = nil) throws -> URL {
+        let url = (base ?? dir).appendingPathComponent(rel)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try text.data(using: .utf8)!.write(to: url)
+        return url
+    }
+
+    func read(_ url: URL) -> String? { try? String(contentsOf: url, encoding: .utf8) }
+
+    func testCategories() {
+        XCTAssertEqual(Categories.forFile(named: "a.PSD").name, "Adobe Files")
+        XCTAssertEqual(Categories.forFile(named: "a.prproj").name, "Adobe Files")
+        XCTAssertEqual(Categories.forFile(named: "clip.MOV").name, "Videos")
+        XCTAssertEqual(Categories.forFile(named: "weird.xyz").name, "Others")
+        XCTAssertEqual(Categories.forFile(named: "noext").name, "Others")
+        XCTAssertEqual(Categories.forFile(named: ".hidden").name, "Others")
+    }
+
+    func testRefusesUnsafeFolders() {
+        let home = URL(fileURLWithPath: "/Users/someone")
+        XCTAssertNotNil(Safety.refusalReason(for: home, home: home))
+        XCTAssertNotNil(Safety.refusalReason(for: URL(fileURLWithPath: "/"), home: home))
+        XCTAssertNotNil(Safety.refusalReason(for: URL(fileURLWithPath: "/Applications"), home: home))
+        XCTAssertNotNil(Safety.refusalReason(for: URL(fileURLWithPath: "/System/Library"), home: home))
+        XCTAssertNotNil(Safety.refusalReason(for: URL(fileURLWithPath: "/Users/someone/Library/Caches"), home: home))
+        XCTAssertNotNil(Safety.refusalReason(for: URL(fileURLWithPath: "/Volumes"), home: home))
+        XCTAssertNil(Safety.refusalReason(for: URL(fileURLWithPath: "/Users/someone/Downloads"), home: home))
+        XCTAssertNil(Safety.refusalReason(for: URL(fileURLWithPath: "/Volumes/My Drive"), home: home))
+        XCTAssertNil(Safety.refusalReason(for: URL(fileURLWithPath: "/Users/someone/Library/Mobile Documents/com~apple~CloudDocs/Work"), home: home))
+    }
+
+    func testMoveNeverReplaces() throws {
+        let a = try write("a.txt", "new")
+        let existing = try write("out/a.txt", "old")
+        let final = try FileOps.moveNoReplace(from: a, to: existing)
+        XCTAssertEqual(final.lastPathComponent, "a (1).txt")
+        XCTAssertEqual(read(existing), "old")
+        XCTAssertEqual(read(final), "new")
+        XCTAssertFalse(FileOps.exists(a))
+    }
+
+    func testFreeNameIgnoresCase() throws {
+        try write("Photo.JPG", "x")
+        var taken = Set<String>()
+        let name = FileOps.freeName(dir.appendingPathComponent("photo.jpg"), taken: &taken)
+        // On a case-insensitive disk the file exists already; either way it must not clash with "taken" twice.
+        let again = FileOps.freeName(dir.appendingPathComponent("photo.jpg"), taken: &taken)
+        XCTAssertNotEqual(name.path.lowercased(), again.path.lowercased())
+    }
+
+    func testSortPlanAndUndo() throws {
+        try write("Poster.psd", "psd")
+        try write("Logo.ai", "ai")
+        try write("song.mp3", "music")
+        try write("song copy.mp3", "music")      // exact copy
+        try write("notes.txt", "hello")
+        try write("weird.xyz", "?")
+        try write(".hidden", "secret")
+        try write("Images/old.png", "img")
+        try write("new.png", "img")              // copy of a file already sorted
+        try write("Keep/inner.txt", "inner")
+
+        let plan = Planner.planSort(folder: dir, deep: false)
+        let byName = Dictionary(uniqueKeysWithValues: plan.moves.map { ($0.file.name, $0) })
+        XCTAssertEqual(byName["Poster.psd"]?.category, "Adobe Files")
+        XCTAssertEqual(byName["Logo.ai"]?.category, "Adobe Files")
+        XCTAssertEqual(byName["weird.xyz"]?.category, "Others")
+        XCTAssertEqual(byName["new.png"]?.category, "Duplicates")
+        XCTAssertNil(byName[".hidden"])
+        XCTAssertNil(byName["inner.txt"])
+        let songs = [byName["song.mp3"]!, byName["song copy.mp3"]!]
+        XCTAssertEqual(songs.filter { $0.category == "Duplicates" }.count, 1)
+        XCTAssertEqual(songs.filter { $0.category == "Audio" }.count, 1)
+
+        let outcome = Planner.perform(plan.moves, root: dir)
+        XCTAssertEqual(outcome.failed, [])
+        XCTAssertEqual(outcome.moved.count, plan.moves.count)
+        XCTAssertEqual(read(dir.appendingPathComponent("Adobe Files/Poster.psd")), "psd")
+        XCTAssertEqual(read(dir.appendingPathComponent("Others/weird.xyz")), "?")
+        XCTAssertEqual(read(dir.appendingPathComponent(".hidden")), "secret")
+
+        let log = try XCTUnwrap(RunLog.latest(in: dir))
+        let result = RunLog.undo(log)
+        XCTAssertEqual(result.back, plan.moves.count)
+        XCTAssertEqual(read(dir.appendingPathComponent("Poster.psd")), "psd")
+        XCTAssertEqual(read(dir.appendingPathComponent("song copy.mp3")), "music")
+        XCTAssertFalse(FileOps.exists(dir.appendingPathComponent("Adobe Files")))   // empty folder Tidy made: gone
+        XCTAssertTrue(FileOps.exists(dir.appendingPathComponent("Images/old.png"))) // folder that was there: stays
+        XCTAssertNil(RunLog.latest(in: dir))
+    }
+
+    func testUndoNeverReplaces() throws {
+        try write("a.txt", "first")
+        let plan = Planner.planSort(folder: dir, deep: false)
+        _ = Planner.perform(plan.moves, root: dir)
+        try write("a.txt", "someone else") // a new file now sits where the old one was
+        _ = RunLog.undo(try XCTUnwrap(RunLog.latest(in: dir)))
+        XCTAssertEqual(read(dir.appendingPathComponent("a.txt")), "someone else")
+        XCTAssertEqual(read(dir.appendingPathComponent("a (1).txt")), "first")
+    }
+
+    func testDeepFindsCopiesInSubfolders() throws {
+        try write("Trip/IMG_1.jpg", "photo")
+        try write("Backup/IMG_1.jpg", "photo")
+        try write("Backup/other.jpg", "different")
+        let plan = Planner.planSort(folder: dir, deep: true)
+        XCTAssertEqual(plan.moves.count, 1)
+        XCTAssertEqual(plan.moves[0].category, "Duplicates")
+        XCTAssertTrue(plan.moves[0].to.path.hasSuffix("/Duplicates/" + plan.moves[0].file.relativePath))
+    }
+
+    func testCompareAcrossFolders() throws {
+        let a = dir.appendingPathComponent("A"), b = dir.appendingPathComponent("B")
+        try write("x.mov", "video", in: a)
+        try write("sub/x copy.mov", "video", in: b)
+        try write("y.txt", "one", in: a)
+        try write("y.txt", "two", in: b) // same name, different contents: not a duplicate
+        var plan = Planner.planCompare(folders: [a, b])
+        XCTAssertEqual(plan.sets.count, 1)
+        XCTAssertEqual(plan.filesPerFolder, [2, 2])
+        plan.sets[0].keep = 1 // keep the copy in B
+        let moves = Planner.compareMoves(plan)
+        XCTAssertEqual(moves[0]?.count, 1)
+        let outcome = Planner.perform(moves[0]!, root: a)
+        XCTAssertEqual(outcome.moved.count, 1)
+        XCTAssertEqual(read(a.appendingPathComponent("Duplicates/x.mov")), "video")
+        XCTAssertEqual(read(b.appendingPathComponent("sub/x copy.mov")), "video")
+    }
+
+    func testLargeFileHashing() throws {
+        // two 20 MB files that differ only in the middle must not be called copies
+        var big = Data(count: 20 * 1024 * 1024)
+        let one = dir.appendingPathComponent("one.bin"); try big.write(to: one)
+        big[10 * 1024 * 1024] = 1
+        let two = dir.appendingPathComponent("two.bin"); try big.write(to: two)
+        let three = dir.appendingPathComponent("three.bin"); try big.write(to: three)
+        let files = Scanner.looseFiles(in: dir)
+        let found = Duplicates.groups(of: files)
+        XCTAssertEqual(found.groups.count, 1)
+        XCTAssertEqual(Set(found.groups[0].map(\.name)), ["two.bin", "three.bin"])
+    }
+}

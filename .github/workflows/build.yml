@@ -1,0 +1,63 @@
+name: Build Tidy
+
+on:
+  push:
+    branches: ["**"]
+    paths-ignore: ["**.md"]
+  pull_request:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Pick version
+        id: v
+        run: |
+          if [ "${{ github.event_name }}" = "release" ]; then
+            V="${{ github.event.release.tag_name }}"; V="${V#v}"
+          else
+            V="0.0.${{ github.run_number }}"
+          fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+
+      - name: Safety tests
+        run: swift test
+
+      - name: Build Tidy.app and Tidy.dmg
+        run: scripts/build-app.sh "${{ steps.v.outputs.version }}" "${{ github.run_number }}"
+
+      - name: Take screenshots
+        continue-on-error: true
+        run: |
+          mkdir -p dist/screenshots
+          dist/Tidy.app/Contents/MacOS/Tidy --screenshots "$PWD/dist/screenshots" &
+          PID=$!
+          for i in $(seq 1 180); do kill -0 $PID 2>/dev/null || break; sleep 1; done
+          kill $PID 2>/dev/null || true
+          ls -la dist/screenshots
+
+      - name: Keep the build
+        uses: actions/upload-artifact@v4
+        with:
+          name: Tidy-${{ steps.v.outputs.version }}
+          path: |
+            dist/Tidy.dmg
+            dist/screenshots
+
+      - name: Attach Tidy.dmg to the release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "${{ github.event.release.tag_name }}" dist/Tidy.dmg --clobber
+          cd dist/screenshots && zip -q ../screenshots.zip *.png && cd ../..
+          gh release upload "${{ github.event.release.tag_name }}" dist/screenshots.zip --clobber || true

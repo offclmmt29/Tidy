@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key>
+	<string>Tidy</string>
+	<key>CFBundleDisplayName</key>
+	<string>Tidy</string>
+	<key>CFBundleExecutable</key>
+	<string>Tidy</string>
+	<key>CFBundleIdentifier</key>
+	<string>app.tidy.mac</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
+	<key>CFBundleShortVersionString</key>
+	<string>__VERSION__</string>
+	<key>CFBundleVersion</key>
+	<string>__BUILD__</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>13.0</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.utilities</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSRequiresAquaSystemAppearance</key>
+	<false/>
+	<key>NSHumanReadableCopyright</key>
+	<string>Made for Morris. Free, offline, never deletes anything.</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>Tidy sorts the files in folders you choose. It never deletes anything.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Tidy sorts the files in folders you choose. It never deletes anything.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>Tidy sorts the files in folders you choose. It never deletes anything.</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>Tidy can sort folders on external drives you choose. It never deletes anything.</string>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>Tidy can sort folders on network drives you choose. It never deletes anything.</string>
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Folder</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>None</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>public.folder</string>
+			</array>
+		</dict>
+	</array>
+</dict>
+</plist>
