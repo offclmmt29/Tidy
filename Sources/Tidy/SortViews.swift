@@ -210,18 +210,18 @@ struct DuplicatesNotice: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text("\(Fmt.plural(names.count, "duplicate")) found in this folder")
                     .font(.system(size: 14.5, weight: .semibold)).foregroundColor(Theme.ink)
-                let shown = model.showAllDuplicates ? names : Array(names.prefix(5))
+                let shown = model.showAllDuplicates ? names : Array(names.prefix(3))
                 ForEach(Array(shown.enumerated()), id: \.offset) { _, name in
                     Text(name).font(.system(size: 12.5)).foregroundColor(Theme.mute).textSelection(.enabled)
                 }
-                if names.count > 5 {
+                if names.count > 3 {
                     Button {
                         model.showAllDuplicates.toggle()
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: model.showAllDuplicates ? "chevron.up" : "chevron.down")
                                 .font(.system(size: 10, weight: .bold))
-                            Text(model.showAllDuplicates ? "Show less" : "Show more (\(names.count - 5))")
+                            Text(model.showAllDuplicates ? "Show less" : "Show more (\(names.count - 3))")
                         }
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundColor(Theme.amber)
