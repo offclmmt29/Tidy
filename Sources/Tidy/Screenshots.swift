@@ -81,6 +81,12 @@ enum Screenshots {
         await pause(3)
         snap(window, out, "5-compare-results")
 
+        let found = demo.appendingPathComponent("Duplicates Found")
+        try? FileManager.default.createDirectory(at: found, withIntermediateDirectories: true)
+        model.setDestination(found)
+        await pause(1.5)
+        snap(window, out, "5b-compare-destination")
+
         model.moveExtras()
         await idle(model)
         await pause(3)
@@ -90,6 +96,7 @@ enum Screenshots {
         await idle(model)
         await pause(1)
         snap(window, out, "7-compare-undone")
+        model.setDestination(nil)
 
         for f in model.compareFolders where f.lastPathComponent != "Old phone" { model.removeCompareFolder(f) }
         model.compare()

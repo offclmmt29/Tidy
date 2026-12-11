@@ -195,6 +195,26 @@ final class TidyCoreTests: XCTestCase {
         XCTAssertEqual(Set(Scanner.allFiles(in: a, skip: a.appendingPathComponent("Duplicates")).map(\.name)).count, 2)
     }
 
+    func testCompareCanMoveExtrasToOneDestination() throws {
+        let a = dir.appendingPathComponent("A"), b = dir.appendingPathComponent("B")
+        let dest = dir.appendingPathComponent("Found")
+        try FileManager.default.createDirectory(at: dest, withIntermediateDirectories: true)
+        try write("x.mov", "video", in: a)
+        try write("sub/x.mov", "video", in: b)
+        try write("x.mov", "already here", in: dest)
+        let plan = Planner.planCompare(folders: [a, b])
+        XCTAssertTrue(Planner.sameDisk(a, dest))
+        let moves = Planner.compareMoves(plan, destination: dest)
+        let outcome = Planner.perform(moves[1]!, root: b)
+        XCTAssertEqual(outcome.moved.count, 1)
+        XCTAssertEqual(read(dest.appendingPathComponent("x.mov")), "already here")
+        XCTAssertEqual(read(dest.appendingPathComponent("x (1).mov")), "video")
+        XCTAssertEqual(read(a.appendingPathComponent("x.mov")), "video")
+        _ = RunLog.undo(try XCTUnwrap(RunLog.latest(in: b)))
+        XCTAssertEqual(read(b.appendingPathComponent("sub/x.mov")), "video")
+        XCTAssertEqual(read(dest.appendingPathComponent("x.mov")), "already here")
+    }
+
     func testLargeFileHashing() throws {
         // two 20 MB files that differ only in the middle must not be called copies
         var big = Data(count: 20 * 1024 * 1024)

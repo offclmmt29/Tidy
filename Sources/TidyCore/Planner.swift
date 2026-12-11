@@ -165,6 +165,14 @@ public enum Planner {
         return ComparePlan(folders: [folder], sets: sets, filesPerFolder: [count], scanned: count, unreadable: 0)
     }
 
+    /// True when both are on the same disk, so a file can be moved between them by renaming.
+    public static func sameDisk(_ a: URL, _ b: URL) -> Bool {
+        let key: URLResourceKey = .volumeIdentifierKey
+        guard let va = try? a.resourceValues(forKeys: [key]).allValues[key] as? NSObject,
+              let vb = try? b.resourceValues(forKeys: [key]).allValues[key] as? NSObject else { return false }
+        return va.isEqual(vb)
+    }
+
     /// Copies in the first folder first, then oldest first.
     static func copyOrder(_ a: FileItem, _ b: FileItem) -> Bool {
         if a.root != b.root { return a.root < b.root }
@@ -179,15 +187,19 @@ public enum Planner {
     }
 
     /// The moves for "Move extras to Duplicates": every copy except the one to keep goes into a
-    /// Duplicates folder inside the folder it was found in, keeping its subfolder path.
-    public static func compareMoves(_ plan: ComparePlan) -> [Int: [PlannedMove]] {
+    /// Duplicates folder inside the folder it was found in, keeping its subfolder path. With a
+    /// `destination`, they all go straight into that one folder instead (a name that's taken
+    /// gets " (1)").
+    public static func compareMoves(_ plan: ComparePlan, destination: URL? = nil) -> [Int: [PlannedMove]] {
         var byRoot: [Int: [PlannedMove]] = [:]
         var taken = Set<String>()
         for set in plan.sets {
             let keeper = set.copies[set.keep]
             for (i, copy) in set.copies.enumerated() where i != set.keep {
                 let root = plan.folders[copy.root]
-                let to = FileOps.freeName(root.appendingPathComponent(duplicatesFolder).appendingPathComponent(copy.relativePath), taken: &taken)
+                let target = destination.map { $0.appendingPathComponent(copy.name) }
+                    ?? root.appendingPathComponent(duplicatesFolder).appendingPathComponent(copy.relativePath)
+                let to = FileOps.freeName(target, taken: &taken)
                 byRoot[copy.root, default: []].append(PlannedMove(file: copy, to: to, category: duplicatesFolder, copyOf: keeper.url))
             }
         }
