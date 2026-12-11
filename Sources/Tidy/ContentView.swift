@@ -30,7 +30,7 @@ struct ContentView: View {
                 RoundedRectangle(cornerRadius: 14)
                     .stroke(Theme.blue, style: StrokeStyle(lineWidth: 3, dash: [10, 6]))
                     .background(RoundedRectangle(cornerRadius: 14).fill(Theme.blue.opacity(0.10)))
-                    .overlay(Text(model.tab == .sort ? "Drop a folder" : "Drop folders to compare")
+                    .overlay(Text(model.tab == .sort ? "Drop a folder" : "Drop folders to check")
                         .font(.system(size: 22, weight: .bold)))
                     .padding(10)
                     .allowsHitTesting(false)
@@ -188,7 +188,7 @@ struct BottomBar: View {
                     Button("Stop") { model.stop() }
                 }
                 Button("Undo last") { model.undoCompare() }.disabled(model.busy)
-                Button("Compare") { model.compare() }.disabled(model.busy || model.compareFolders.count < 2)
+                Button("Compare") { model.compare() }.disabled(model.busy || model.compareFolders.isEmpty)
                 Button("Move extras to Duplicates") { model.moveExtras() }
                     .buttonStyle(.borderedProminent)
                     .tint(Theme.blue)

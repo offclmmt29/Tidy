@@ -69,7 +69,7 @@ final class AppModel: ObservableObject {
     // Check Duplicates
     @Published var compareFolders: [URL] = []
     @Published var compareState: CompareState = .empty
-    @Published var compareStatus = StatusLine(text: "Add two or more folders, then press Compare.")
+    @Published var compareStatus = StatusLine(text: "Add one or more folders, then press Compare.")
 
     private var relay: ProgressRelay?
     private let defaults = UserDefaults.standard
@@ -80,7 +80,7 @@ final class AppModel: ObservableObject {
             pathText = Fmt.short(folder!)
         }
         compareFolders = (defaults.stringArray(forKey: "compareFolders") ?? []).map { URL(fileURLWithPath: $0, isDirectory: true) }
-        if compareFolders.count >= 2 { compareStatus = StatusLine(text: "\(compareFolders.count) folders ready. Press Compare.") }
+        if !compareFolders.isEmpty { compareStatus = StatusLine(text: Self.readyText(compareFolders.count)) }
     }
 
     var status: StatusLine { tab == .sort ? sortStatus : compareStatus }
@@ -257,8 +257,14 @@ final class AppModel: ObservableObject {
         if let first = messages.first {
             compareStatus = StatusLine(text: first, isError: true)
         } else {
-            compareStatus = StatusLine(text: compareFolders.count < 2 ? "Add one more folder, then press Compare." : "\(compareFolders.count) folders ready. Press Compare.")
+            compareStatus = StatusLine(text: Self.readyText(compareFolders.count))
         }
+    }
+
+    static func readyText(_ n: Int) -> String {
+        if n == 0 { return "Add one or more folders, then press Compare." }
+        if n == 1 { return "Press Compare to find copies inside this folder and its subfolders, or add more folders." }
+        return "\(n) folders ready. Press Compare."
     }
 
     func removeCompareFolder(_ url: URL) {
@@ -273,7 +279,7 @@ final class AppModel: ObservableObject {
 
     func compare() {
         guard !busy else { return }
-        guard compareFolders.count >= 2 else { compareStatus = StatusLine(text: "Add at least two folders to compare.", isError: true); return }
+        guard !compareFolders.isEmpty else { compareStatus = StatusLine(text: "Add a folder to check first.", isError: true); return }
         if let missing = compareFolders.first(where: { !canRead($0) }) {
             compareStatus = StatusLine(text: "Tidy can't open \(missing.lastPathComponent). If it's on a drive, plug it in. " + accessHelp, isError: true)
             return

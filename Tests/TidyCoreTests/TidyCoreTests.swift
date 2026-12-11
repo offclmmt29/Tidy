@@ -146,6 +146,23 @@ final class TidyCoreTests: XCTestCase {
         XCTAssertEqual(read(b.appendingPathComponent("sub/x copy.mov")), "video")
     }
 
+    func testCompareOneFolderWithSubfolders() throws {
+        let a = dir.appendingPathComponent("A")
+        try write("x.jpg", "photo", in: a)
+        try write("Trip/x copy.jpg", "photo", in: a)
+        try write("Trip/Day 2/x again.jpg", "photo", in: a)
+        try write("y.txt", "unique", in: a)
+        let plan = Planner.planCompare(folders: [a])
+        XCTAssertEqual(plan.sets.count, 1)
+        XCTAssertEqual(plan.sets[0].copies.count, 3)
+        let moves = Planner.compareMoves(plan)
+        let outcome = Planner.perform(moves[0]!, root: a)
+        XCTAssertEqual(outcome.moved.count, 2)
+        XCTAssertEqual(outcome.failed, [])
+        XCTAssertTrue(outcome.moved.allSatisfy { $0.now.path.contains("/A/Duplicates/") })
+        XCTAssertEqual(Set(Scanner.allFiles(in: a, skip: a.appendingPathComponent("Duplicates")).map(\.name)).count, 2)
+    }
+
     func testLargeFileHashing() throws {
         // two 20 MB files that differ only in the middle must not be called copies
         var big = Data(count: 20 * 1024 * 1024)

@@ -59,6 +59,12 @@ enum Screenshots {
         await pause(1)
         snap(window, out, "7-compare-undone")
 
+        for f in model.compareFolders where f.lastPathComponent != "Old phone" { model.removeCompareFolder(f) }
+        model.compare()
+        await idle(model)
+        await pause(3)
+        snap(window, out, "8-compare-one-folder")
+
         NSApp.terminate(nil)
     }
 

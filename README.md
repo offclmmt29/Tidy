@@ -12,7 +12,7 @@ A small Mac app that sorts a folder into subfolders by file type and finds dupli
 
 **Sort Folder.** Choose or drop a folder (external drives work too). Tidy shows a preview of every file, with real thumbnails, and where each will go: Images, Adobe Files (.psd, .ai, .indd, .aep, .prproj, .xd, brushes, swatches), Videos, Audio, Documents, Spreadsheets, Presentations, Archives, Installers, Code, Fonts or Others. Files that are exact copies of another go into Duplicates. Nothing moves until you press **Move files**.
 
-**Check Duplicates.** Add two or more folders and press **Compare**. Tidy finds files that are exactly the same, even with different names, in any of them. You click the copy to keep, then **Move extras to Duplicates** moves the others into a Duplicates folder inside the folder they were in.
+**Check Duplicates.** Add one folder to find copies anywhere inside it and its subfolders, or add several to also find copies shared between them, then press **Compare**. Tidy finds files that are exactly the same, even with different names. You click the copy to keep, then **Move extras to Duplicates** moves the others into a Duplicates folder inside the folder they were in.
 
 **Undo** puts the last run back.
 
