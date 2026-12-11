@@ -1,8 +1,16 @@
 # Tidy
 
-A small Mac app that sorts a folder into subfolders by file type and finds duplicate files. It runs entirely on your Mac: no internet, no account, no Claude needed.
+A small app for Mac and Windows that sorts a folder into subfolders by file type and finds duplicate files. It runs entirely on your computer: no internet, no account, no Claude needed.
 
-## Get it
+## Get it on Windows
+
+1. Open the [latest release](../../releases/latest) and download **Tidy.exe**.
+2. Double-click it. Nothing to install: Tidy.exe is the whole app. You can keep it anywhere, such as your Desktop or Documents.
+3. The first time only: Windows may say "Windows protected your PC", because Tidy isn't from the Microsoft Store. Click **More info**, then **Run anyway**. After that it opens normally.
+
+Works on Windows 10 and 11. You can also drop a folder onto Tidy.exe to open it with that folder.
+
+## Get it on Mac
 
 1. Open the [latest release](../../releases/latest) and download **Tidy.dmg**.
 2. Open the DMG and drag **Tidy** onto **Applications**.
@@ -27,4 +35,6 @@ A small Mac app that sorts a folder into subfolders by file type and finds dupli
 
 ## How it's built
 
-Swift and SwiftUI, macOS 13 or newer, Apple-chip and Intel Macs. GitHub builds it on a Mac, runs the safety tests in `Tests/`, takes screenshots, and attaches `Tidy.dmg` to each release. The file logic is in `Sources/TidyCore`, the window in `Sources/Tidy`.
+Mac: Swift and SwiftUI, macOS 13 or newer, Apple-chip and Intel Macs. GitHub builds it on a Mac, runs the safety tests in `Tests/`, takes screenshots, and attaches `Tidy.dmg` to each release. The file logic is in `Sources/TidyCore`, the window in `Sources/Tidy`.
+
+Windows: C# and WPF on .NET Framework 4.8, which every Windows 10 and 11 PC already has, so `Tidy.exe` is one small file. It's in `windows/`: the file logic in `windows/src/Core`, the window in `windows/src/UI`. GitHub builds it on Windows, runs the safety tests on a real Windows machine (including a move between two drives, which must be refused), takes screenshots, and attaches `Tidy.exe` to each release. Moves use Windows' own rename (`MoveFileEx` without the copy or replace flags), so Windows itself refuses to overwrite a file or to copy-then-delete across drives. On Windows, Tidy refuses the whole C: drive, user folders, Windows, Program Files, ProgramData, AppData and the whole of OneDrive.

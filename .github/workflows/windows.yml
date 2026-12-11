@@ -1,0 +1,89 @@
+name: Build Tidy for Windows
+
+on:
+  push:
+    branches: ["**"]
+    paths: ["windows/**", ".github/workflows/windows.yml", "VERSION"]
+  pull_request:
+    paths: ["windows/**", ".github/workflows/windows.yml"]
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Pick version
+        id: v
+        run: |
+          if ("${{ github.event_name }}" -eq "release") { $v = "${{ github.event.release.tag_name }}".TrimStart("v") }
+          else { $v = (Get-Content VERSION -Raw).Trim() }
+          "version=$v" >> $env:GITHUB_OUTPUT
+
+      - name: Build Tidy.exe
+        run: |
+          dotnet build windows/Tidy.csproj -c Release -nologo "-p:Version=${{ steps.v.outputs.version }}"
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item windows/bin/Release/Tidy.exe dist/Tidy.exe
+          Get-Item dist/Tidy.exe | Format-List Name, Length
+
+      - name: Safety tests (on real Windows)
+        run: |
+          $p = Start-Process -FilePath dist/Tidy.exe -ArgumentList '--selftest', "$PWD\dist\selftest.txt" -Wait -PassThru
+          Get-Content dist/selftest.txt
+          if ($p.ExitCode -ne 0) { throw "Safety tests failed" }
+
+      - name: Take screenshots
+        continue-on-error: true
+        run: |
+          New-Item -ItemType Directory -Force dist/screenshots | Out-Null
+          $p = Start-Process -FilePath dist/Tidy.exe -ArgumentList '--screenshots', "$PWD\dist\screenshots" -PassThru
+          if (-not $p.WaitForExit(240000)) { $p.Kill() }
+          if (Test-Path dist/screenshots/log.txt) { Get-Content dist/screenshots/log.txt }
+          Get-ChildItem dist/screenshots
+
+      - name: Print screenshots (so Claude can check them)
+        continue-on-error: true
+        run: |
+          foreach ($f in Get-ChildItem dist/screenshots/*.png) {
+            "=====BEGIN $($f.Name)"
+            $b = [Convert]::ToBase64String([IO.File]::ReadAllBytes($f.FullName))
+            for ($i = 0; $i -lt $b.Length; $i += 4000) { $b.Substring($i, [Math]::Min(4000, $b.Length - $i)) }
+            "=====END $($f.Name)"
+          }
+
+      - name: Keep the build
+        uses: actions/upload-artifact@v4
+        with:
+          name: Tidy-Windows-${{ steps.v.outputs.version }}
+          path: |
+            dist/Tidy.exe
+            dist/screenshots
+
+      - name: Attach Tidy.exe to the release
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = if ("${{ github.event_name }}" -eq "release") { "${{ github.event.release.tag_name }}" } else { "v${{ steps.v.outputs.version }}" }
+          # The Mac build may be creating the same release right now: wait for it, or create it.
+          for ($i = 0; $i -lt 30; $i++) {
+            gh release view $tag *> $null
+            if ($LASTEXITCODE -eq 0) { break }
+            if ($i -eq 29) {
+              gh release create $tag --target "${{ github.sha }}" --title "Tidy ${{ steps.v.outputs.version }}" --notes "Mac: download Tidy.dmg. Windows: download Tidy.exe."
+            }
+            Start-Sleep -Seconds 20
+          }
+          gh release upload $tag dist/Tidy.exe --clobber
+          if ($LASTEXITCODE -ne 0) { throw "Upload failed" }

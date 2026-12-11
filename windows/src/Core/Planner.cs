@@ -1,0 +1,263 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text;
+
+namespace Tidy.Core
+{
+    /// <summary>One move Tidy plans to make.</summary>
+    public sealed class PlannedMove
+    {
+        public FileItem File { get; }
+        public string To { get; }
+        /// <summary>The folder it goes to, such as "Images" or "Duplicates".</summary>
+        public string Category { get; }
+        /// <summary>For a duplicate: the file it's an exact copy of.</summary>
+        public string CopyOf { get; }
+
+        public PlannedMove(FileItem file, string to, string category, string copyOf)
+        {
+            File = file; To = to; Category = category; CopyOf = copyOf;
+        }
+
+        public string From => File.Path;
+        public bool IsDuplicate => CopyOf != null;
+    }
+
+    public sealed class SortPlan
+    {
+        public string Folder;
+        public List<PlannedMove> Moves;
+        public int Unreadable;
+    }
+
+    /// <summary>A set of files with identical contents found by Check Duplicates.</summary>
+    public sealed class DupeSet
+    {
+        public int Id;
+        public List<FileItem> Copies;
+        /// <summary>Which copy stays where it is.</summary>
+        public int Keep;
+    }
+
+    public sealed class ComparePlan
+    {
+        public List<string> Folders;
+        public List<DupeSet> Sets;
+        public List<int> FilesPerFolder;
+        public int Scanned;
+        public int Unreadable;
+    }
+
+    /// <summary>A finished move: where the file was and where it is now.</summary>
+    public sealed class DoneMove
+    {
+        public PlannedMove Plan;
+        public string Now;
+    }
+
+    public sealed class MoveOutcome
+    {
+        public List<DoneMove> Moved = new List<DoneMove>();
+        public List<string> Failed = new List<string>();
+        public List<string> Logs = new List<string>();
+    }
+
+    public static class Planner
+    {
+        public const string DuplicatesFolder = "Duplicates";
+
+        /// <summary>
+        /// Plan where each loose file in folder goes: into a subfolder named after its type. A file
+        /// that's an exact copy of another (a loose file, or one already sorted into its type folder)
+        /// is marked as a duplicate, but sorted by type like everything else.
+        /// </summary>
+        public static SortPlan PlanSort(string folder, Action<string> status = null, Func<bool> cancelled = null)
+        {
+            status?.Invoke("Looking at files…");
+            var loose = Scanner.LooseFiles(folder);
+            var pool = new List<FileItem>(loose);
+            var poolPaths = new HashSet<string>(loose.Select(f => f.Path), FileOps.PathComparer);
+            var alreadySorted = new HashSet<string>(FileOps.PathComparer);
+
+            foreach (var cat in loose.Select(f => Categories.ForFile(f.Name).Name).Distinct())
+            {
+                foreach (var f in Scanner.LooseFiles(Path.Combine(folder, cat)))
+                {
+                    if (poolPaths.Contains(f.Path)) continue;
+                    pool.Add(f); poolPaths.Add(f.Path); alreadySorted.Add(f.Path);
+                }
+            }
+
+            var found = Duplicates.Groups(pool, (done, total) => status?.Invoke($"Comparing contents… {done} of {total}"), cancelled);
+
+            var copyOf = new Dictionary<string, string>(FileOps.PathComparer);
+            foreach (var group in found.groups)
+            {
+                var keep = group.FirstOrDefault(f => alreadySorted.Contains(f.Path)) ?? Duplicates.DefaultKeeper(group);
+                foreach (var f in group)
+                {
+                    if (FileOps.PathComparer.Equals(f.Path, keep.Path) || alreadySorted.Contains(f.Path)) continue;
+                    copyOf[f.Path] = keep.Path;
+                }
+            }
+
+            var taken = new HashSet<string>();
+            var moves = new List<PlannedMove>();
+            foreach (var f in loose)
+            {
+                copyOf.TryGetValue(f.Path, out var keep);
+                string cat = Categories.ForFile(f.Name).Name;
+                string to = FileOps.FreeName(Path.Combine(folder, cat, f.Name), taken);
+                moves.Add(new PlannedMove(f, to, cat, keep));
+            }
+            return new SortPlan { Folder = folder, Moves = moves, Unreadable = found.unreadable };
+        }
+
+        /// <summary>Look through one or more folders (and their subfolders) for files that are exactly the same.</summary>
+        public static ComparePlan PlanCompare(List<string> folders, Action<string> status = null, Func<bool> cancelled = null)
+        {
+            var all = new List<FileItem>();
+            var perFolder = new List<int>();
+            for (int i = 0; i < folders.Count; i++)
+            {
+                string folder = folders[i];
+                string name = FileOps.NameOf(folder);
+                status?.Invoke($"Looking inside {name}…");
+                var files = Scanner.AllFiles(folder, i, Path.Combine(folder, DuplicatesFolder),
+                    n => status?.Invoke($"Looking inside {name}… {n} files"), cancelled);
+                perFolder.Add(files.Count);
+                all.AddRange(files);
+            }
+            var found = Duplicates.Groups(all, (done, total) => status?.Invoke($"Comparing contents… {done} of {total}"), cancelled);
+            var ordered = found.groups.Select(g => g.OrderBy(f => f.Root).ThenBy(f => f.Modified).ThenBy(f => f.Path, StringComparer.Ordinal).ToList())
+                                      .OrderByDescending(Wasted).ToList();
+            var sets = ordered.Select((copies, i) => new DupeSet { Id = i, Copies = copies, Keep = 0 }).ToList();
+            return new ComparePlan { Folders = folders, Sets = sets, FilesPerFolder = perFolder, Scanned = all.Count, Unreadable = found.unreadable };
+        }
+
+        /// <summary>
+        /// A Check Duplicates result built from the duplicates Sort Folder found: each original with its
+        /// copies side by side, the original first and chosen to keep. Files are looked up fresh on
+        /// disk, so anything moved or deleted since is left out.
+        /// </summary>
+        public static ComparePlan CompareFromSort(string folder, List<(string copy, string original)> pairs)
+        {
+            FileItem ItemFor(string path) => Scanner.Item(path, 0, FileOps.Relative(path, folder));
+            var order = new List<string>();
+            var groups = new Dictionary<string, List<FileItem>>(FileOps.PathComparer);
+            foreach (var pair in pairs)
+            {
+                var copy = ItemFor(pair.copy);
+                if (copy == null) continue;
+                string key = pair.original;
+                if (!groups.ContainsKey(key))
+                {
+                    var original = ItemFor(pair.original);
+                    if (original == null) continue;
+                    groups[key] = new List<FileItem> { original };
+                    order.Add(key);
+                }
+                if (!groups[key].Any(f => FileOps.PathComparer.Equals(f.Path, copy.Path))) groups[key].Add(copy);
+            }
+            var sets = new List<DupeSet>();
+            foreach (var key in order)
+            {
+                if (groups[key].Count > 1) sets.Add(new DupeSet { Id = sets.Count, Copies = groups[key], Keep = 0 });
+            }
+            int count = sets.SelectMany(s => s.Copies.Select(c => c.Path)).Distinct(FileOps.PathComparer).Count();
+            return new ComparePlan { Folders = new List<string> { folder }, Sets = sets, FilesPerFolder = new List<int> { count }, Scanned = count, Unreadable = 0 };
+        }
+
+        /// <summary>True when both are on the same drive, so a file can be moved between them by renaming.</summary>
+        public static bool SameDisk(string a, string b)
+        {
+            string va = VolumeOf(a), vb = VolumeOf(b);
+            return va != null && vb != null && string.Equals(va, vb, StringComparison.OrdinalIgnoreCase);
+        }
+
+        static string VolumeOf(string path)
+        {
+            var mount = new StringBuilder(1024);
+            if (!Native.GetVolumePathNameW(path, mount, mount.Capacity)) return null;
+            var name = new StringBuilder(1024);
+            if (Native.GetVolumeNameForVolumeMountPointW(mount.ToString(), name, name.Capacity)) return name.ToString();
+            return mount.ToString(); // network shares have no volume name: compare the share instead
+        }
+
+        /// <summary>Space the extra copies in a set take up.</summary>
+        static long Wasted(List<FileItem> group) => group.Count == 0 ? 0 : group[0].Size * (group.Count - 1);
+
+        /// <summary>
+        /// The moves for "Move extras to Duplicates": every copy except the one to keep goes into a
+        /// Duplicates folder inside the folder it was found in, keeping its subfolder path. With a
+        /// destination, they all go straight into that one folder instead (a name that's taken gets " (1)").
+        /// </summary>
+        public static Dictionary<int, List<PlannedMove>> CompareMoves(ComparePlan plan, string destination = null)
+        {
+            var byRoot = new Dictionary<int, List<PlannedMove>>();
+            var taken = new HashSet<string>();
+            foreach (var set in plan.Sets)
+            {
+                var keeper = set.Copies[set.Keep];
+                for (int i = 0; i < set.Copies.Count; i++)
+                {
+                    if (i == set.Keep) continue;
+                    var copy = set.Copies[i];
+                    string root = plan.Folders[copy.Root];
+                    string target = destination != null
+                        ? Path.Combine(destination, copy.Name)
+                        : Path.Combine(root, DuplicatesFolder, copy.RelativePath);
+                    string to = FileOps.FreeName(target, taken);
+                    if (!byRoot.TryGetValue(copy.Root, out var list)) byRoot[copy.Root] = list = new List<PlannedMove>();
+                    list.Add(new PlannedMove(copy, to, DuplicatesFolder, keeper.Path));
+                }
+            }
+            return byRoot;
+        }
+
+        /// <summary>Do the moves, writing each one to a log in root the moment it happens.</summary>
+        public static MoveOutcome Perform(List<PlannedMove> moves, string root, Action<int, int> progress = null)
+        {
+            var outcome = new MoveOutcome();
+            if (moves.Count == 0) return outcome;
+            RunLog log;
+            try { log = new RunLog(root); }
+            catch
+            {
+                outcome.Failed = moves.Select(m => $"{m.File.Name}: couldn't start the undo log, so nothing was moved.").ToList();
+                return outcome;
+            }
+            try
+            {
+                outcome.Logs.Add(log.Path);
+                for (int i = 0; i < moves.Count; i++)
+                {
+                    var move = moves[i];
+                    try
+                    {
+                        FileOps.MakeFolders(move.To, root, log.Made);
+                        string final = FileOps.MoveNoReplace(move.From, move.To);
+                        log.Moved(move.From, final);
+                        outcome.Moved.Add(new DoneMove { Plan = move, Now = final });
+                    }
+                    catch (Exception e)
+                    {
+                        outcome.Failed.Add($"{move.File.Name}: {e.Message}");
+                    }
+                    progress?.Invoke(i + 1, moves.Count);
+                }
+            }
+            finally { log.Close(); }
+            if (outcome.Moved.Count == 0)
+            {
+                // nothing moved, so there's nothing to undo: set the empty log aside
+                string undone = Path.Combine(root, Path.GetFileName(log.Path).Replace(RunLog.Prefix, RunLog.UndonePrefix));
+                try { FileOps.MoveNoReplace(log.Path, undone); } catch { }
+                outcome.Logs.Clear();
+            }
+            return outcome;
+        }
+    }
+}

@@ -1,0 +1,70 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Windows;
+using System.Windows.Threading;
+
+namespace Tidy.UI
+{
+    public sealed class App : Application
+    {
+        static string logPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Tidy", "tidy.log");
+
+        [STAThread]
+        public static int Main(string[] args)
+        {
+            int i = Array.IndexOf(args, "--selftest");
+            if (i >= 0)
+            {
+                string outFile = i + 1 < args.Length ? args[i + 1] : "selftest.txt";
+                return SelfTest.Run(outFile);
+            }
+
+            string shots = null;
+            i = Array.IndexOf(args, "--screenshots");
+            if (i >= 0 && i + 1 < args.Length)
+            {
+                shots = args[i + 1];
+                Directory.CreateDirectory(shots);
+                logPath = Path.Combine(shots, "log.txt");
+                Settings.ReadOnly = true;
+            }
+
+            var app = new App { ShutdownMode = ShutdownMode.OnMainWindowClose };
+            app.Resources.MergedDictionaries.Add(Styles.Load());
+            app.DispatcherUnhandledException += (s, e) =>
+            {
+                Log("crash: " + e.Exception);
+                if (shots == null)
+                {
+                    MessageBox.Show("Something went wrong: " + e.Exception.Message + "\n\nNothing was deleted. Tidy will keep running.", "Tidy");
+                    e.Handled = true;
+                }
+            };
+            AppDomain.CurrentDomain.UnhandledException += (s, e) => Log("fatal: " + e.ExceptionObject);
+
+            var window = new MainWindow();
+            if (shots != null)
+            {
+                window.Loaded += async (s, e) => await Screenshots.Run(window, shots);
+            }
+            else
+            {
+                // Folders dropped on Tidy.exe (or passed by "Open with")
+                var paths = args.Where(a => !a.StartsWith("--")).ToList();
+                if (paths.Count > 0) window.Loaded += (s, e) => AppModel.Shared.HandleDrop(paths);
+            }
+            return app.Run(window);
+        }
+
+        public static void Log(string text)
+        {
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(logPath));
+                File.AppendAllText(logPath, DateTime.Now.ToString("s") + " " + text + Environment.NewLine);
+            }
+            catch { }
+        }
+    }
+}
