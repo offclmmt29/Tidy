@@ -60,6 +60,7 @@ final class AppModel: ObservableObject {
     @Published var folder: URL?
     @Published var pathText = ""
     @Published var sortState: SortState = .empty
+    @Published var showAllDuplicates = false
     @Published var sortStatus = StatusLine(text: "Choose a folder above, or drop one on this window. Then press Preview.")
     @Published var viewMode: ViewMode = ViewMode(rawValue: UserDefaults.standard.string(forKey: "viewMode") ?? "") ?? .grid {
         didSet { UserDefaults.standard.set(viewMode.rawValue, forKey: "viewMode") }
@@ -181,6 +182,7 @@ final class AppModel: ObservableObject {
         if let reason = Safety.refusalReason(for: folder) { setStatus(reason, error: true); return }
         guard canRead(folder) else { setStatus("Tidy can't open \(folder.lastPathComponent). " + accessHelp, error: true); return }
         sortState = .working
+        showAllDuplicates = false
         sortStatus = StatusLine(text: "Looking at files…")
         run({ relay in
             // Duplicates are only counted and flagged here; they're sorted by type like

@@ -202,6 +202,7 @@ struct DoneGroup: Identifiable {
 /// An orange bar that says how many duplicates Tidy found in the folder.
 struct DuplicatesNotice: View {
     let names: [String]
+    @EnvironmentObject var model: AppModel
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
@@ -209,8 +210,25 @@ struct DuplicatesNotice: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text("\(Fmt.plural(names.count, "duplicate")) found in this folder")
                     .font(.system(size: 14.5, weight: .semibold)).foregroundColor(Theme.ink)
-                ForEach(Array(names.enumerated()), id: \.offset) { _, name in
+                let shown = model.showAllDuplicates ? names : Array(names.prefix(5))
+                ForEach(Array(shown.enumerated()), id: \.offset) { _, name in
                     Text(name).font(.system(size: 12.5)).foregroundColor(Theme.mute).textSelection(.enabled)
+                }
+                if names.count > 5 {
+                    Button {
+                        model.showAllDuplicates.toggle()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: model.showAllDuplicates ? "chevron.up" : "chevron.down")
+                                .font(.system(size: 10, weight: .bold))
+                            Text(model.showAllDuplicates ? "Show less" : "Show more (\(names.count - 5))")
+                        }
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundColor(Theme.amber)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 3)
                 }
             }
             Spacer(minLength: 8)
