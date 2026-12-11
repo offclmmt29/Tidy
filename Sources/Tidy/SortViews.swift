@@ -56,7 +56,7 @@ struct SortPreview: View {
             }
 
             if !dupes.isEmpty {
-                DuplicatesNotice(count: dupes.count, bytes: dupeBytes, sorted: false)
+                DuplicatesNotice(names: dupes.map(\.file.name))
             }
 
             FlowLayout(spacing: 12) {
@@ -161,7 +161,7 @@ struct SortDone: View {
             }
             let dupes = moved.filter { $0.plan.isDuplicate }
             if !dupes.isEmpty {
-                DuplicatesNotice(count: dupes.count, bytes: dupes.reduce(Int64(0)) { $0 + $1.plan.file.size }, sorted: true)
+                DuplicatesNotice(names: dupes.map(\.now.lastPathComponent))
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text("\(folder.lastPathComponent), tidied").font(.system(size: 24, weight: .bold)).foregroundColor(Theme.ink)
@@ -201,20 +201,17 @@ struct DoneGroup: Identifiable {
 
 /// An orange bar that says how many duplicates Tidy found in the folder.
 struct DuplicatesNotice: View {
-    let count: Int
-    let bytes: Int64
-    let sorted: Bool
-    @EnvironmentObject var model: AppModel
+    let names: [String]
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(alignment: .top, spacing: 12) {
             Image(systemName: "doc.on.doc.fill").font(.system(size: 17)).foregroundColor(Theme.amber)
             VStack(alignment: .leading, spacing: 1) {
-                Text("\(Fmt.plural(count, "duplicate")) found in this folder")
+                Text("\(Fmt.plural(names.count, "duplicate")) found in this folder")
                     .font(.system(size: 14.5, weight: .semibold)).foregroundColor(Theme.ink)
-                Text((sorted ? "They were sorted by type like everything else" : "They'll be sorted by type like everything else")
-                     + " (\(Fmt.size(bytes))). The orange note on each card shows which file it copies.")
-                    .font(.system(size: 12.5)).foregroundColor(Theme.mute)
+                ForEach(Array(names.enumerated()), id: \.offset) { _, name in
+                    Text(name).font(.system(size: 12.5)).foregroundColor(Theme.mute).textSelection(.enabled)
+                }
             }
             Spacer(minLength: 8)
         }
