@@ -45,6 +45,16 @@ jobs:
           kill $PID 2>/dev/null || true
           ls -la dist/screenshots
 
+      - name: Print screenshots (so Claude can check them)
+        continue-on-error: true
+        run: |
+          cd dist/screenshots
+          for f in *.png; do
+            echo "=====BEGIN $f"
+            base64 -i "$f" -b 4000
+            echo "=====END $f"
+          done
+
       - name: Keep the build
         uses: actions/upload-artifact@v4
         with:
