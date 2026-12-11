@@ -56,6 +56,7 @@ public final class RunLog {
         public var renamed = 0    // put back with " (1)" because their old spot was taken
         public var missing = 0    // no longer where Tidy put them (moved or binned since)
         public var failed = 0
+        public init() {}
     }
 
     /// Put back every move in a log, newest first. Never replaces anything; a file whose old

@@ -46,6 +46,7 @@ public struct MoveOutcome: Sendable {
     public var moved: [DoneMove] = []
     public var failed: [String] = []
     public var logs: [URL] = []
+    public init() {}
 }
 
 public enum Planner {
