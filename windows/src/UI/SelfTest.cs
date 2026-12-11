@@ -1,0 +1,318 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+using Tidy.Core;
+
+namespace Tidy.UI
+{
+    /// <summary>
+    /// The safety tests, run by the build on GitHub with "Tidy.exe --selftest results.txt" on a real
+    /// Windows machine. Each test checks that no file is ever lost, replaced or copied-then-deleted.
+    /// </summary>
+    public static class SelfTest
+    {
+        static readonly StringBuilder Report = new StringBuilder();
+        static int passed, failed;
+
+        public static int Run(string outFile)
+        {
+            string work = Path.Combine(Path.GetTempPath(), "TidyTest-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            Directory.CreateDirectory(work);
+            Test("a move never replaces a file that's already there", () => MoveNeverReplaces(work));
+            Test("names that are taken get (1), (2)...", () => FreeNames(work));
+            Test("Sort Folder moves by type, flags duplicates, and Undo puts everything back", () => SortRoundTrip(work));
+            Test("sorting again puts a new file next to an existing one without replacing it", () => SortClash(work));
+            Test("Check Duplicates finds copies in subfolders and across folders, and Undo puts them back", () => CompareRoundTrip(work));
+            Test("Check Duplicates works with a single folder", () => CompareOneFolder(work));
+            Test("Choose destination moves extras into one folder, renaming clashes", () => CompareDestination(work));
+            Test("Compare in Check Duplicates shows each duplicate beside its original", () => CompareFromSort(work));
+            Test("a move to another drive is refused and the file stays put", () => OtherDrive(work));
+            Test("undo never replaces a file that took the old spot", () => UndoClash(work));
+            Test("unsafe folders are refused", Refusals);
+            Test("the undo log reads back exactly what it wrote", JsonRoundTrip);
+            Test("hidden and system files are left alone", () => HiddenSkipped(work));
+            Report.AppendLine().AppendLine($"{passed} passed, {failed} failed");
+            File.WriteAllText(outFile, Report.ToString());
+            try { Directory.Delete(work, true); } catch { } // test folder in %TEMP% only
+            return failed == 0 ? 0 : 1;
+        }
+
+        static void Test(string name, Action body)
+        {
+            try { body(); passed++; Report.AppendLine("PASS  " + name); }
+            catch (Exception e) { failed++; Report.AppendLine("FAIL  " + name + "\n      " + e.Message.Replace("\n", "\n      ")); }
+        }
+
+        static void Check(bool ok, string what) { if (!ok) throw new Exception(what); }
+
+        static string Dir(string work, string name)
+        {
+            string d = Path.Combine(work, name);
+            Directory.CreateDirectory(d);
+            return d;
+        }
+
+        static void Put(string folder, string rel, string text, int daysAgo = 0)
+        {
+            string p = Path.Combine(folder, rel);
+            Directory.CreateDirectory(Path.GetDirectoryName(p));
+            File.WriteAllText(p, text);
+            if (daysAgo > 0) File.SetLastWriteTime(p, DateTime.Now.AddDays(-daysAgo));
+        }
+
+        /// <summary>Every file under folder (relative path → contents hash), including Tidy's own folders.</summary>
+        static Dictionary<string, string> Snapshot(string folder) =>
+            Directory.GetFiles(folder, "*", SearchOption.AllDirectories)
+                .Where(f => !Path.GetFileName(f).StartsWith(".tidy-app-"))
+                .ToDictionary(f => FileOps.Relative(f, folder), Hash, StringComparer.OrdinalIgnoreCase);
+
+        static string Hash(string path)
+        {
+            using (var sha = SHA256.Create()) return Convert.ToBase64String(sha.ComputeHash(File.ReadAllBytes(path)));
+        }
+
+        static List<string> Contents(Dictionary<string, string> snap) => snap.Values.OrderBy(v => v).ToList();
+
+        static void SameFiles(Dictionary<string, string> before, Dictionary<string, string> after, bool samePlaces)
+        {
+            Check(Contents(before).SequenceEqual(Contents(after)), $"file contents changed: {before.Count} files before, {after.Count} after");
+            if (samePlaces)
+            {
+                foreach (var kv in before)
+                    Check(after.TryGetValue(kv.Key, out var h) && h == kv.Value, $"{kv.Key} isn't back where it was");
+            }
+        }
+
+        static void MoveNeverReplaces(string work)
+        {
+            var d = Dir(work, "replace");
+            Put(d, "a.txt", "A");
+            Put(d, @"sub\a.txt", "B");
+            string final = FileOps.MoveNoReplace(Path.Combine(d, "a.txt"), Path.Combine(d, "sub", "a.txt"));
+            Check(Path.GetFileName(final) == "a (1).txt", "expected a (1).txt, got " + final);
+            Check(File.ReadAllText(Path.Combine(d, "sub", "a.txt")) == "B", "the existing file was changed");
+            Check(File.ReadAllText(final) == "A", "the moved file was changed");
+            Check(!File.Exists(Path.Combine(d, "a.txt")), "the source is still there");
+        }
+
+        static void FreeNames(string work)
+        {
+            var d = Dir(work, "names");
+            Put(d, "photo.jpg", "1");
+            Put(d, "photo (1).jpg", "2");
+            var taken = new HashSet<string>();
+            Check(Path.GetFileName(FileOps.FreeName(Path.Combine(d, "photo.jpg"), taken)) == "photo (2).jpg", "first free name");
+            Check(Path.GetFileName(FileOps.FreeName(Path.Combine(d, "PHOTO.jpg"), taken)) == "PHOTO (3).jpg", "names are compared ignoring case");
+            Check(Path.GetFileName(FileOps.FreeName(Path.Combine(d, ".hidden"))) == ".hidden", "dot files keep their name");
+            Check(Path.GetFileName(FileOps.FreeName(Path.Combine(d, "noext"))) == "noext", "no extension");
+        }
+
+        static void SortRoundTrip(string work)
+        {
+            var d = Dir(work, "sort");
+            Put(d, "a.jpg", "img", 10);
+            Put(d, "a copy.jpg", "img");
+            Put(d, "doc.pdf", "pdf");
+            Put(d, "poster.psd", "psd");
+            Put(d, "odd.xyz", "xyz");
+            Put(d, "Setup.exe", "exe");
+            Put(d, @"Existing\keep.txt", "leave me");
+            var before = Snapshot(d);
+            var plan = Planner.PlanSort(d);
+            Check(plan.Moves.Count == 6, "expected 6 moves, got " + plan.Moves.Count);
+            Check(plan.Moves.Single(m => m.File.Name == "poster.psd").Category == "Adobe Files", "psd → Adobe Files");
+            Check(plan.Moves.Single(m => m.File.Name == "odd.xyz").Category == "Others", "xyz → Others");
+            Check(plan.Moves.Single(m => m.File.Name == "Setup.exe").Category == "Installers", "exe → Installers");
+            var dupe = plan.Moves.Where(m => m.IsDuplicate).ToList();
+            Check(dupe.Count == 1 && dupe[0].File.Name == "a copy.jpg" && dupe[0].Category == "Images", "the newer copy is flagged and still goes to Images");
+            var outcome = Planner.Perform(plan.Moves, d);
+            Check(outcome.Failed.Count == 0, "failures: " + string.Join("; ", outcome.Failed));
+            Check(File.Exists(Path.Combine(d, "Images", "a copy.jpg")), "duplicate sorted by type");
+            Check(File.Exists(Path.Combine(d, "Existing", "keep.txt")), "subfolders left alone");
+            SameFiles(before, Snapshot(d), false);
+            var log = RunLog.Latest(d);
+            Check(log != null && RunLog.MoveCount(log) == 6, "log records 6 moves");
+            Check((File.GetAttributes(log) & FileAttributes.Hidden) != 0, "the log is hidden");
+            var r = RunLog.Undo(log);
+            Check(r.Back == 6 && r.Failed == 0 && r.Missing == 0, $"undo: back {r.Back}, failed {r.Failed}, missing {r.Missing}");
+            SameFiles(before, Snapshot(d), true);
+            Check(!Directory.Exists(Path.Combine(d, "Images")), "empty folders Tidy made are removed");
+            Check(RunLog.Latest(d) == null, "undo can't run twice");
+        }
+
+        static void SortClash(string work)
+        {
+            var d = Dir(work, "clash");
+            Put(d, @"Images\pic.png", "old");
+            Put(d, "pic.png", "new");
+            var before = Snapshot(d);
+            var plan = Planner.PlanSort(d);
+            Check(Path.GetFileName(plan.Moves[0].To) == "pic (1).png", "planned name " + plan.Moves[0].To);
+            Planner.Perform(plan.Moves, d);
+            Check(File.ReadAllText(Path.Combine(d, "Images", "pic.png")) == "old", "the old file was replaced");
+            Check(File.ReadAllText(Path.Combine(d, "Images", "pic (1).png")) == "new", "the new file is missing");
+            SameFiles(before, Snapshot(d), false);
+            RunLog.Undo(RunLog.Latest(d));
+            SameFiles(before, Snapshot(d), true);
+            Check(Directory.Exists(Path.Combine(d, "Images")), "a folder Tidy didn't make is never removed");
+        }
+
+        static void CompareRoundTrip(string work)
+        {
+            var a = Dir(work, @"cmp\Photos");
+            var b = Dir(work, @"cmp\Backup");
+            Put(a, "beach.jpg", "beach", 30);
+            Put(b, @"2024\beach copy.jpg", "beach");
+            Put(b, "song.mp3", "song", 20);
+            Put(b, @"x\song (1).mp3", "song");
+            Put(b, @"y\song (2).mp3", "song");
+            Put(a, "unique.txt", "only one");
+            var beforeA = Snapshot(a); var beforeB = Snapshot(b);
+            var plan = Planner.PlanCompare(new List<string> { a, b });
+            Check(plan.Sets.Count == 2, "expected 2 sets, got " + plan.Sets.Count);
+            var songs = plan.Sets.Single(s => s.Copies.Count == 3);
+            Check(songs.Copies[songs.Keep].Name == "song.mp3", "the oldest copy is kept by default");
+            var moves = Planner.CompareMoves(plan);
+            var all = new MoveOutcome();
+            foreach (var kv in moves) { var o = Planner.Perform(kv.Value, plan.Folders[kv.Key]); all.Moved.AddRange(o.Moved); all.Logs.AddRange(o.Logs); all.Failed.AddRange(o.Failed); }
+            Check(all.Failed.Count == 0 && all.Moved.Count == 3, $"moved {all.Moved.Count}, failed {all.Failed.Count}");
+            Check(File.Exists(Path.Combine(b, "Duplicates", "x", "song (1).mp3")), "extras keep their subfolder inside Duplicates");
+            Check(File.Exists(Path.Combine(b, "song.mp3")) && File.Exists(Path.Combine(a, "beach.jpg")), "kept copies stay");
+            var again = Planner.PlanCompare(new List<string> { a, b });
+            Check(again.Sets.Count == 0, "the Duplicates folder is skipped next time");
+            foreach (var log in all.Logs) RunLog.Undo(log);
+            SameFiles(beforeA, Snapshot(a), true);
+            SameFiles(beforeB, Snapshot(b), true);
+        }
+
+        static void CompareOneFolder(string work)
+        {
+            var a = Dir(work, "one");
+            Put(a, "x.txt", "same");
+            Put(a, @"deep\deeper\x.txt", "same");
+            Put(a, "empty1.txt", "");
+            Put(a, "empty2.txt", "");
+            var plan = Planner.PlanCompare(new List<string> { a });
+            Check(plan.Sets.Count == 1 && plan.Sets[0].Copies.Count == 2, "one set of two (empty files are never called duplicates)");
+        }
+
+        static void CompareDestination(string work)
+        {
+            var a = Dir(work, @"dest\A");
+            var b = Dir(work, @"dest\B");
+            var dest = Dir(work, @"dest\Found");
+            Put(a, "f.txt", "same", 5);
+            Put(b, "f.txt", "same");
+            Put(a, "g.txt", "other", 5);
+            Put(b, @"s\g.txt", "other");
+            Put(dest, "f.txt", "already here");
+            Check(Planner.SameDisk(a, dest), "same drive");
+            var plan = Planner.PlanCompare(new List<string> { a, b });
+            var moves = Planner.CompareMoves(plan, dest);
+            foreach (var kv in moves) Planner.Perform(kv.Value, plan.Folders[kv.Key]);
+            Check(File.ReadAllText(Path.Combine(dest, "f.txt")) == "already here", "existing file in destination replaced");
+            Check(File.ReadAllText(Path.Combine(dest, "f (1).txt")) == "same", "clash renamed");
+            Check(File.ReadAllText(Path.Combine(dest, "g.txt")) == "other", "moved straight into destination");
+        }
+
+        static void CompareFromSort(string work)
+        {
+            var d = Dir(work, "fromsort");
+            Put(d, "a.png", "x", 9);
+            Put(d, "a copy.png", "x");
+            Put(d, "b.txt", "y", 9);
+            Put(d, "b (1).txt", "y");
+            Put(d, "c.txt", "y");
+            var plan = Planner.PlanSort(d);
+            var pairs = plan.Moves.Where(m => m.CopyOf != null).Select(m => (m.From, m.CopyOf)).ToList();
+            var cmp = Planner.CompareFromSort(d, pairs);
+            Check(cmp.Sets.Count == 2, "two originals");
+            Check(cmp.Sets.All(s => s.Keep == 0 && Path.GetFileName(s.Copies[0].Path) is string n && (n == "a.png" || n == "b.txt")), "original first and kept");
+            Check(cmp.Sets.Single(s => s.Copies.Count == 3) != null, "both copies of b beside it");
+        }
+
+        static void OtherDrive(string work)
+        {
+            string here = Path.GetPathRoot(work);
+            var other = DriveInfo.GetDrives().FirstOrDefault(dr => dr.IsReady && dr.DriveType == DriveType.Fixed &&
+                !string.Equals(dr.RootDirectory.FullName, here, StringComparison.OrdinalIgnoreCase));
+            if (other == null) { Report.AppendLine("      (no second drive on this machine; skipped)"); return; }
+            string target = Path.Combine(other.RootDirectory.FullName, "TidyTest-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            Directory.CreateDirectory(target);
+            try
+            {
+                var d = Dir(work, "drive");
+                Put(d, "big.mov", "video");
+                try
+                {
+                    FileOps.MoveNoReplace(Path.Combine(d, "big.mov"), Path.Combine(target, "big.mov"));
+                    throw new Exception("the move to another drive was allowed");
+                }
+                catch (MoveException) { }
+                Check(File.ReadAllText(Path.Combine(d, "big.mov")) == "video", "the file left its folder");
+                Check(!File.Exists(Path.Combine(target, "big.mov")), "a copy was made on the other drive");
+                Check(!Planner.SameDisk(d, target), "SameDisk sees two drives");
+                Report.AppendLine($"      (checked {here} → {other.RootDirectory.FullName})");
+            }
+            finally { try { Directory.Delete(target, true); } catch { } }
+        }
+
+        static void UndoClash(string work)
+        {
+            var d = Dir(work, "undoclash");
+            Put(d, "a.txt", "first");
+            var plan = Planner.PlanSort(d);
+            Planner.Perform(plan.Moves, d);
+            Put(d, "a.txt", "newcomer");
+            var r = RunLog.Undo(RunLog.Latest(d));
+            Check(r.Renamed == 1, "renamed count");
+            Check(File.ReadAllText(Path.Combine(d, "a.txt")) == "newcomer", "the newcomer was replaced");
+            Check(File.ReadAllText(Path.Combine(d, "a (1).txt")) == "first", "the original came back as a (1).txt");
+        }
+
+        static void Refusals()
+        {
+            var places = Safety.Places.Current();
+            string home = places.Home;
+            foreach (var bad in new[] { places.SystemDrive, places.Windows, Path.Combine(places.Windows, "System32"), home, Path.GetDirectoryName(home),
+                                        Path.Combine(home, "AppData"), Path.Combine(home, @"AppData\Local\Temp"),
+                                        Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                                        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Common Files"),
+                                        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+                                        Path.Combine(places.SystemDrive, "$Recycle.Bin") })
+                Check(Safety.RefusalReason(bad, places) != null, "should refuse " + bad);
+            foreach (var ok in new[] { Path.Combine(home, "Downloads"), Path.Combine(home, "Desktop"), Path.Combine(home, @"Documents\Photos"), @"E:\", @"E:\Camera" })
+                Check(Safety.RefusalReason(ok, places) == null, "should allow " + ok + ": " + Safety.RefusalReason(ok, places));
+            var fake = new Safety.Places { Home = @"C:\Users\pat", Windows = @"C:\Windows", SystemDrive = @"C:\", OneDrives = { @"C:\Users\pat\OneDrive" } };
+            Check(Safety.RefusalReason(@"C:\Users\pat\OneDrive", fake) != null, "whole OneDrive refused");
+            Check(Safety.RefusalReason(@"C:\Users\pat\OneDrive\Desktop", fake) == null, "folder inside OneDrive allowed");
+            Check(Safety.RefusalReason(@"C:\Users\other\AppData\Roaming", fake) != null, "another user's AppData refused");
+            Check(Safety.RefusalReason(@"C:\Users\other", fake) != null, "another user's whole folder refused");
+        }
+
+        static void JsonRoundTrip()
+        {
+            string tricky = "C:\\Users\\pat\\Down\"loads\\naïve 日本 \t file.txt";
+            var row = Json.ParseFlatObject("{" + Json.Quote("from") + ":" + Json.Quote(tricky) + "," + Json.Quote("to") + ":" + Json.Quote("x") + "}");
+            Check(row != null && row["from"] == tricky && row["to"] == "x", "round trip");
+            var mac = Json.ParseFlatObject("{\"from\":\"/Users/pat/a.jpg\",\"to\":\"/Users/pat/Images/a.jpg\"}");
+            Check(mac != null && mac["to"] == "/Users/pat/Images/a.jpg", "reads the Mac app's log format");
+        }
+
+        static void HiddenSkipped(string work)
+        {
+            var d = Dir(work, "hidden");
+            Put(d, "desktop.ini", "x");
+            Put(d, "secret.txt", "x");
+            File.SetAttributes(Path.Combine(d, "secret.txt"), FileAttributes.Hidden);
+            Put(d, ".dotfile", "x");
+            Put(d, "~$lock.docx", "x");
+            Put(d, "visible.txt", "x");
+            var plan = Planner.PlanSort(d);
+            Check(plan.Moves.Count == 1 && plan.Moves[0].File.Name == "visible.txt", "only visible.txt is sorted, got " + string.Join(", ", plan.Moves.Select(m => m.File.Name)));
+        }
+    }
+}

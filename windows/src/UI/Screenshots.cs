@@ -1,0 +1,272 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+
+namespace Tidy.UI
+{
+    /// <summary>
+    /// Only used when Tidy is started with --screenshots folder (by the build on GitHub): makes a
+    /// pretend folder of sample files, walks through the app, and saves pictures of each screen so
+    /// changes can be checked before they're released. Never runs otherwise.
+    /// </summary>
+    public static class Screenshots
+    {
+        public static async Task Run(MainWindow window, string outDir)
+        {
+            try
+            {
+                var model = AppModel.Shared;
+                string demo = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "TidyDemo-" + DateTime.Now.ToString("yyyyMMddHHmmss"));
+                MakeDemoFiles(demo);
+                window.Width = 1000; window.Height = 780;
+                await Pause(1.5);
+
+                model.Tab = Tab.Sort;
+                await Pause(1);
+                Snap(window, outDir, "1-empty");
+
+                model.UseFolder(Path.Combine(demo, "Downloads"));
+                await Idle(model);
+                Snap(window, outDir, "2-sort-preview");
+
+                model.ToggleShowAllDuplicates();
+                await Idle(model);
+                Snap(window, outDir, "2b-sort-preview-show-more");
+                model.ToggleShowAllDuplicates();
+
+                model.CompareSortDuplicates();
+                await Idle(model);
+                Snap(window, outDir, "2c-compare-from-sort");
+
+                model.MoveExtras();
+                await Idle(model);
+                Snap(window, outDir, "2d-compare-from-sort-moved");
+
+                model.Tab = Tab.Sort;
+                await Idle(model);
+                Snap(window, outDir, "2e-sort-refreshed");
+
+                model.Tab = Tab.Dupes;
+                model.UndoCompare();
+                await Idle(model);
+                model.Tab = Tab.Sort;
+                await Idle(model);
+
+                model.ViewMode = ViewMode.List;
+                await Idle(model);
+                Snap(window, outDir, "3-sort-list");
+                model.ViewMode = ViewMode.Grid;
+
+                model.MoveFiles();
+                await Idle(model);
+                Snap(window, outDir, "4-sort-done");
+
+                model.CompareSortDuplicates();
+                await Idle(model);
+                Snap(window, outDir, "4b-compare-from-done");
+
+                model.Tab = Tab.Dupes;
+                model.CompareFolders.Clear();
+                model.AddCompareFolders(new[] { "Photos", "Backup 2024", "Old phone" }.Select(n => Path.Combine(demo, n)));
+                model.Compare();
+                await Idle(model);
+                Snap(window, outDir, "5-compare-results");
+
+                string found = Path.Combine(demo, "Duplicates Found");
+                Directory.CreateDirectory(found);
+                model.SetDestination(found);
+                await Idle(model);
+                Snap(window, outDir, "5b-compare-destination");
+
+                model.MoveExtras();
+                await Idle(model);
+                Snap(window, outDir, "6-compare-done");
+
+                model.UndoCompare();
+                await Idle(model);
+                Snap(window, outDir, "7-compare-undone");
+                model.SetDestination(null);
+
+                foreach (var f in model.CompareFolders.ToList().Where(f => Fmt.Name(f) != "Old phone")) model.RemoveCompareFolder(f);
+                model.Compare();
+                await Idle(model);
+                Snap(window, outDir, "8-compare-one-folder");
+
+                model.Tab = Tab.Sort;
+                model.UseFolder(@"C:\Windows");
+                await Idle(model);
+                Snap(window, outDir, "9-refuses-windows-folder");
+
+                App.Log("screenshots finished");
+            }
+            catch (Exception e)
+            {
+                App.Log("screenshots failed: " + e);
+            }
+            window.Close();
+        }
+
+        static Task Pause(double seconds) => Task.Delay(TimeSpan.FromSeconds(seconds));
+
+        static async Task Idle(AppModel model)
+        {
+            await Pause(0.4);
+            double waited = 0;
+            while (model.Busy && waited < 120) { await Pause(0.2); waited += 0.2; }
+            await Pause(0.6);
+            waited = 0;
+            while (Thumbs.Busy > 0 && waited < 20) { await Pause(0.2); waited += 0.2; }
+            await Pause(0.8);
+        }
+
+        static void Snap(Window window, string outDir, string name)
+        {
+            try
+            {
+                var root = (FrameworkElement)window.Content;
+                root.UpdateLayout();
+                double scale = 2;
+                int w = (int)Math.Ceiling(root.ActualWidth * scale), h = (int)Math.Ceiling(root.ActualHeight * scale);
+                var rtb = new RenderTargetBitmap(w, h, 96 * scale, 96 * scale, PixelFormats.Pbgra32);
+                var dv = new DrawingVisual();
+                using (var dc = dv.RenderOpen())
+                {
+                    dc.DrawRectangle(Theme.Brush(Theme.Bg), null, new Rect(0, 0, root.ActualWidth, root.ActualHeight));
+                    dc.DrawRectangle(new VisualBrush(root), null, new Rect(0, 0, root.ActualWidth, root.ActualHeight));
+                }
+                rtb.Render(dv);
+                var enc = new PngBitmapEncoder();
+                enc.Frames.Add(BitmapFrame.Create(rtb));
+                using (var fs = File.Create(Path.Combine(outDir, name + ".png"))) enc.Save(fs);
+                App.Log("snap " + name);
+            }
+            catch (Exception e) { App.Log("snap " + name + " failed: " + e); }
+        }
+
+        // ---------- Sample files ----------
+
+        static void MakeDemoFiles(string demo)
+        {
+            string d = Path.Combine(demo, "Downloads");
+            byte[] sunset = Picture(640, 420, (dc, r) =>
+            {
+                dc.DrawRectangle(B(69, 135, 217), null, r);
+                dc.DrawEllipse(B(250, 199, 51), null, new Point(320, 200), 70, 70);
+                dc.DrawRectangle(B(26, 77, 140), null, new Rect(0, 300, 640, 120));
+            }, png: true);
+            byte[] scan = Picture(420, 560, (dc, r) =>
+            {
+                dc.DrawRectangle(B(41, 158, 92), null, r);
+                dc.DrawRectangle(B(242, 242, 242), null, new Rect(60, 80, 300, 400));
+                for (int i = 0; i < 8; i++) dc.DrawRectangle(B(153, 153, 153), null, new Rect(90, 130 + i * 40, 240, 10));
+            });
+            byte[] portrait = Picture(500, 500, (dc, r) =>
+            {
+                dc.DrawRectangle(new LinearGradientBrush(Color.FromRgb(255, 45, 85), Color.FromRgb(175, 82, 222), 45), null, r);
+                var w = new SolidColorBrush(Color.FromArgb(217, 255, 255, 255));
+                dc.DrawEllipse(w, null, new Point(250, 195), 75, 75);
+                dc.DrawEllipse(w, null, new Point(250, 370), 140, 110);
+            });
+            byte[] beach = Picture(600, 400, (dc, r) =>
+            {
+                dc.DrawRectangle(new LinearGradientBrush(Color.FromRgb(48, 176, 199), Color.FromRgb(0, 122, 255), 90), null, r);
+                dc.DrawRectangle(B(237, 214, 158), null, new Rect(0, 270, 600, 130));
+            });
+            Write(sunset, d, "Sunset beach.png");
+            Write(scan, d, "scan 2.jpg");
+            Write(portrait, d, "IMG_1.jpg", 400);
+            Write(portrait, d, "IMG_1 copy.jpg");
+            Write(Noise(9000, 1), d, "Poster final.psd");
+            Write(Noise(3000, 2), d, "Logo.ai");
+            Write(Noise(5200, 3), d, "Song demo.mp3");
+            Write(Noise(2100, 4), d, "Budget 2026.xlsx");
+            Write(System.Text.Encoding.UTF8.GetBytes("Shopping list\n- milk\n- eggs\n"), d, "notes.txt");
+            Write(Pdf(), d, "Invoice.pdf", 30);
+            Write(Noise(800, 5), d, "weird.xyz");
+            Write(Noise(7000, 6), d, "clip.mp4");
+            Write(Noise(4000, 7), d, "Setup.exe");
+            // more exact copies, so the duplicates list has enough names to need "Show more"
+            Write(sunset, d, "Sunset beach copy.png");
+            Write(scan, d, "scan 2 (1).jpg");
+            Write(Pdf(), d, "Invoice (1).pdf");
+            Write(System.Text.Encoding.UTF8.GetBytes("Shopping list\n- milk\n- eggs\n"), d, "notes copy.txt");
+            Write(Noise(3000, 2), d, "Logo copy.ai");
+            Write(Noise(5200, 3), d, "Song demo (1).mp3");
+
+            string photos = Path.Combine(demo, "Photos"), backup = Path.Combine(demo, "Backup 2024"), phone = Path.Combine(demo, "Old phone");
+            Write(beach, photos, "beach.jpg", 300);
+            Write(scan, photos, "scan 2.jpg", 200);
+            Write(sunset, photos, "sunset.png");
+            Write(beach, phone, "beach copy.jpg");
+            Write(scan, phone, @"DCIM\scan 2.jpg");
+            Write(Noise(5200, 9), backup, "song.mp3", 100);
+            Write(Noise(5200, 9), phone, "song (1).mp3");
+            Write(Noise(5200, 9), phone, "song (2).mp3");
+            Write(Noise(4000, 10), backup, "notes.txt");
+            Write(Noise(7000, 11), backup, "clip.mov");
+            Write(Noise(7000, 11), phone, "clip copy.mov");
+        }
+
+        static SolidColorBrush B(byte r, byte g, byte b) => new SolidColorBrush(Color.FromRgb(r, g, b));
+
+        static byte[] Picture(int w, int h, Action<DrawingContext, Rect> draw, bool png = false)
+        {
+            var dv = new DrawingVisual();
+            using (var dc = dv.RenderOpen()) draw(dc, new Rect(0, 0, w, h));
+            var rtb = new RenderTargetBitmap(w, h, 96, 96, PixelFormats.Pbgra32);
+            rtb.Render(dv);
+            BitmapEncoder enc = png ? new PngBitmapEncoder() : (BitmapEncoder)new JpegBitmapEncoder { QualityLevel = 80 };
+            enc.Frames.Add(BitmapFrame.Create(rtb));
+            using (var ms = new MemoryStream()) { enc.Save(ms); return ms.ToArray(); }
+        }
+
+        static void Write(byte[] data, string folder, string name, double daysAgo = 0)
+        {
+            string path = Path.Combine(folder, name);
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
+            File.WriteAllBytes(path, data);
+            if (daysAgo > 0) File.SetLastWriteTime(path, DateTime.Now.AddDays(-daysAgo));
+        }
+
+        static byte[] Noise(int count, ulong seed)
+        {
+            ulong x = seed * 6364136223846793005UL + 1442695040888963407UL;
+            var d = new byte[count];
+            for (int i = 0; i < count; i++)
+            {
+                x = x * 6364136223846793005UL + 1442695040888963407UL;
+                d[i] = (byte)(x >> 33);
+            }
+            return d;
+        }
+
+        /// <summary>A tiny one-page PDF.</summary>
+        static byte[] Pdf()
+        {
+            string content = "1 1 1 rg 0 0 420 595 re f 0.24 0.55 1 rg 30 500 360 60 re f 0.75 0.75 0.75 rg 30 440 360 12 re f 30 406 220 12 re f 30 372 360 12 re f";
+            var objs = new[]
+            {
+                "<< /Type /Catalog /Pages 2 0 R >>",
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 420 595] /Contents 4 0 R >>",
+                $"<< /Length {content.Length} >>\nstream\n{content}\nendstream",
+            };
+            var sb = new System.Text.StringBuilder("%PDF-1.4\n");
+            var offsets = new int[objs.Length];
+            for (int i = 0; i < objs.Length; i++)
+            {
+                offsets[i] = sb.Length;
+                sb.Append($"{i + 1} 0 obj\n{objs[i]}\nendobj\n");
+            }
+            int xref = sb.Length;
+            sb.Append($"xref\n0 {objs.Length + 1}\n0000000000 65535 f \n");
+            foreach (var o in offsets) sb.Append(o.ToString("D10")).Append(" 00000 n \n");
+            sb.Append($"trailer\n<< /Size {objs.Length + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n");
+            return System.Text.Encoding.ASCII.GetBytes(sb.ToString());
+        }
+    }
+}
