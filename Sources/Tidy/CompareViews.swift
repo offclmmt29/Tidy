@@ -7,8 +7,8 @@ struct CompareContent: View {
     var body: some View {
         switch model.compareState {
         case .empty:
-            EmptyMessage(title: "Drop two or more folders here",
-                         detail: "Tidy looks inside all of them, including subfolders, and finds files that are exactly the same, even with different names. You choose which copy to keep. The extra copies go into a Duplicates folder. Nothing is deleted.")
+            EmptyMessage(title: "Drop one or more folders here",
+                         detail: "Add one folder to find copies anywhere inside it, including its subfolders. Add several to also find copies shared between them. Tidy finds files that are exactly the same, even with different names. You choose which copy to keep. The extra copies go into a Duplicates folder. Nothing is deleted.")
         case .working:
             Working(text: model.compareStatus.text)
         case .results(let plan):
@@ -38,12 +38,12 @@ struct CompareResults: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(sets.isEmpty ? "No duplicates" : Fmt.plural(sets.count, "set") + " of duplicates")
                         .font(.system(size: 26, weight: .bold)).foregroundColor(Theme.ink)
-                    Text("\(Fmt.plural(plan.scanned, "file")) checked in \(plan.folders.count) folders")
+                    Text("\(Fmt.plural(plan.scanned, "file")) checked in \(Fmt.plural(plan.folders.count, "folder"))")
                         .font(.system(size: 12.5)).foregroundColor(Theme.mute)
                 }
                 Spacer()
                 HStack(alignment: .top, spacing: 22) {
-                    Stat(value: "\(shared)", label: "in 2+ folders")
+                    if plan.folders.count > 1 { Stat(value: "\(shared)", label: "in 2+ folders") }
                     Stat(value: "\(sets.count - shared)", label: "within one folder")
                     Stat(value: "\(extra)", label: "extra copies")
                     Stat(value: Fmt.size(free), label: "could be freed")
@@ -55,7 +55,7 @@ struct CompareResults: View {
                 }
             }
             if sets.isEmpty {
-                EmptyMessage(title: "Every file is one of a kind", detail: "None of these folders share a file, and none has a file twice.")
+                EmptyMessage(title: "Every file is one of a kind", detail: plan.folders.count == 1 ? "No file appears twice in this folder or its subfolders." : "None of these folders share a file, and none has a file twice.")
             } else {
                 Text("Click a copy to keep it. The other copies move into a Duplicates folder inside the folder they're in. Nothing is deleted.")
                     .font(.system(size: 13)).foregroundColor(Theme.mute)
@@ -82,7 +82,7 @@ struct SetBox: View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(first.name + (set.copies.count > 2 ? " and \(set.copies.count - 1) copies" : ""))
                     .font(.system(size: 14, weight: .semibold)).foregroundColor(Theme.ink)
-                Text("\(Fmt.size(first.size)) each · " + (roots.count > 1 ? "in " + names.joined(separator: " and ") : "twice in \(names[0])"))
+                Text("\(Fmt.size(first.size)) each · " + (roots.count > 1 ? "in " + names.joined(separator: " and ") : (set.copies.count == 2 ? "twice in \(names[0])" : "all in \(names[0])")))
                     .font(.system(size: 12.5)).foregroundColor(Theme.mute)
             }
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 160, maximum: 200), spacing: 12, alignment: .top)], alignment: .leading, spacing: 12) {

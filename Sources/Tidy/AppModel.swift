@@ -53,14 +53,24 @@ final class AppModel: ObservableObject {
         case message(title: String, body: String)
     }
 
-    @Published var tab: Tab = .sort
+    @Published var tab: Tab = .sort {
+        didSet {
+            // Coming back to Sort Folder after moving or putting back duplicates there:
+            // look at the folder again so the list matches what's on disk now.
+            if tab == .sort && oldValue != .sort && sortNeedsRefresh {
+                sortNeedsRefresh = false
+                if case .preview = sortState { preview() }
+            }
+        }
+    }
+    private var sortNeedsRefresh = false
     @Published var busy = false
 
     // Sort Folder
     @Published var folder: URL?
     @Published var pathText = ""
-    @Published var deep = false
     @Published var sortState: SortState = .empty
+    @Published var showAllDuplicates = false
     @Published var sortStatus = StatusLine(text: "Choose a folder above, or drop one on this window. Then press Preview.")
     @Published var viewMode: ViewMode = ViewMode(rawValue: UserDefaults.standard.string(forKey: "viewMode") ?? "") ?? .grid {
         didSet { UserDefaults.standard.set(viewMode.rawValue, forKey: "viewMode") }
@@ -69,7 +79,7 @@ final class AppModel: ObservableObject {
     // Check Duplicates
     @Published var compareFolders: [URL] = []
     @Published var compareState: CompareState = .empty
-    @Published var compareStatus = StatusLine(text: "Add two or more folders, then press Compare.")
+    @Published var compareStatus = StatusLine(text: "Add one or more folders, then press Compare.")
 
     private var relay: ProgressRelay?
     private let defaults = UserDefaults.standard
@@ -80,7 +90,7 @@ final class AppModel: ObservableObject {
             pathText = Fmt.short(folder!)
         }
         compareFolders = (defaults.stringArray(forKey: "compareFolders") ?? []).map { URL(fileURLWithPath: $0, isDirectory: true) }
-        if compareFolders.count >= 2 { compareStatus = StatusLine(text: "\(compareFolders.count) folders ready. Press Compare.") }
+        if !compareFolders.isEmpty { compareStatus = StatusLine(text: Self.readyText(compareFolders.count)) }
     }
 
     var status: StatusLine { tab == .sort ? sortStatus : compareStatus }
@@ -182,10 +192,12 @@ final class AppModel: ObservableObject {
         if let reason = Safety.refusalReason(for: folder) { setStatus(reason, error: true); return }
         guard canRead(folder) else { setStatus("Tidy can't open \(folder.lastPathComponent). " + accessHelp, error: true); return }
         sortState = .working
+        showAllDuplicates = false
         sortStatus = StatusLine(text: "Looking at files…")
-        let deep = self.deep
         run({ relay in
-            Planner.planSort(folder: folder, deep: deep, status: { relay.send($0) }, cancelled: { relay.isCancelled })
+            // Duplicates are only counted and flagged here; they're sorted by type like
+            // everything else. Check Duplicates is where copies get moved aside.
+            Planner.planSort(folder: folder, deep: false, separateDuplicates: false, status: { relay.send($0) }, cancelled: { relay.isCancelled })
         }, then: { [weak self] (plan: SortPlan) in
             guard let self else { return }
             self.sortState = .preview(plan)
@@ -237,6 +249,40 @@ final class AppModel: ObservableObject {
         return parts.isEmpty ? "Everything is where it was before." : parts.joined(separator: " ")
     }
 
+    /// The "Compare in Check Duplicates" button: opens Check Duplicates with only this folder
+    /// in the list and each duplicate Sort Folder found shown beside its original.
+    func compareSortDuplicates() {
+        guard !busy else { return }
+        let folder: URL
+        var pairs: [(copy: URL, original: URL)] = []
+        switch sortState {
+        case .preview(let plan):
+            folder = plan.folder
+            for m in plan.moves { if let original = m.copyOf { pairs.append((m.from, original)) } }
+        case .done(let f, let outcome):
+            folder = f
+            var now: [String: URL] = [:]
+            for m in outcome.moved { now[m.plan.from.path] = m.now }
+            for m in outcome.moved {
+                if let original = m.plan.copyOf { pairs.append((m.now, now[original.path] ?? original)) }
+            }
+        default:
+            return
+        }
+        compareFolders = [folder]
+        saveCompareFolders()
+        tab = .dupes
+        compareState = .working
+        compareStatus = StatusLine(text: "Looking at the duplicates…")
+        run({ _ in Planner.compareFromSort(folder: folder, pairs: pairs) }, then: { [weak self] (plan: ComparePlan) in
+            guard let self else { return }
+            self.compareState = .results(plan)
+            self.compareStatus = StatusLine(text: plan.sets.isEmpty
+                ? "Those duplicates aren't there any more."
+                : "Each duplicate is next to its original. Choose which copy to keep, then press Move extras to Duplicates.")
+        })
+    }
+
     // MARK: Check Duplicates
 
     func addCompareFolders(_ urls: [URL]) {
@@ -257,8 +303,14 @@ final class AppModel: ObservableObject {
         if let first = messages.first {
             compareStatus = StatusLine(text: first, isError: true)
         } else {
-            compareStatus = StatusLine(text: compareFolders.count < 2 ? "Add one more folder, then press Compare." : "\(compareFolders.count) folders ready. Press Compare.")
+            compareStatus = StatusLine(text: Self.readyText(compareFolders.count))
         }
+    }
+
+    static func readyText(_ n: Int) -> String {
+        if n == 0 { return "Add one or more folders, then press Compare." }
+        if n == 1 { return "Press Compare to find copies inside this folder and its subfolders, or add more folders." }
+        return "\(n) folders ready. Press Compare."
     }
 
     func removeCompareFolder(_ url: URL) {
@@ -273,7 +325,7 @@ final class AppModel: ObservableObject {
 
     func compare() {
         guard !busy else { return }
-        guard compareFolders.count >= 2 else { compareStatus = StatusLine(text: "Add at least two folders to compare.", isError: true); return }
+        guard !compareFolders.isEmpty else { compareStatus = StatusLine(text: "Add a folder to check first.", isError: true); return }
         if let missing = compareFolders.first(where: { !canRead($0) }) {
             compareStatus = StatusLine(text: "Tidy can't open \(missing.lastPathComponent). If it's on a drive, plug it in. " + accessHelp, isError: true)
             return
@@ -320,6 +372,7 @@ final class AppModel: ObservableObject {
             guard let self else { return }
             for m in outcome.moved { Thumbs.shared.alias(from: m.plan.from, to: m.now) }
             self.defaults.set(outcome.logs.map(\.path), forKey: "compareUndoLogs")
+            if !outcome.moved.isEmpty { self.sortNeedsRefresh = true }
             self.compareState = .done(folders: plan.folders, moved: outcome.moved, failed: outcome.failed.count)
             var text = "Done. \(outcome.moved.count) moved."
             if !outcome.failed.isEmpty { text += " \(outcome.failed.count) couldn't be moved and stayed where they were." }
@@ -342,6 +395,7 @@ final class AppModel: ObservableObject {
         }, then: { [weak self] (r: RunLog.UndoResult) in
             guard let self else { return }
             self.defaults.removeObject(forKey: "compareUndoLogs")
+            if r.back > 0 { self.sortNeedsRefresh = true }
             self.compareState = .message(title: "Put back \(Fmt.plural(r.back, "file"))", body: Self.undoDetail(r))
             self.compareStatus = StatusLine(text: "Undo finished.")
         })

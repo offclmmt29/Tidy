@@ -31,6 +31,33 @@ enum Screenshots {
         await pause(3)
         snap(window, out, "2-sort-preview")
 
+        model.showAllDuplicates = true
+        await pause(1)
+        snap(window, out, "2b-sort-preview-show-more")
+        model.showAllDuplicates = false
+
+        model.compareSortDuplicates()
+        await idle(model)
+        await pause(3)
+        snap(window, out, "2c-compare-from-sort")
+
+        model.moveExtras()
+        await idle(model)
+        await pause(2)
+        snap(window, out, "2d-compare-from-sort-moved")
+
+        model.tab = .sort
+        await idle(model)
+        await pause(3)
+        snap(window, out, "2e-sort-refreshed")
+
+        model.tab = .dupes
+        model.undoCompare()
+        await idle(model)
+        model.tab = .sort
+        await idle(model)
+        await pause(2)
+
         model.viewMode = .list
         await pause(2)
         snap(window, out, "3-sort-list")
@@ -40,6 +67,11 @@ enum Screenshots {
         await idle(model)
         await pause(3)
         snap(window, out, "4-sort-done")
+
+        model.compareSortDuplicates()
+        await idle(model)
+        await pause(3)
+        snap(window, out, "4b-compare-from-done")
 
         model.tab = .dupes
         model.compareFolders = []
@@ -58,6 +90,12 @@ enum Screenshots {
         await idle(model)
         await pause(1)
         snap(window, out, "7-compare-undone")
+
+        for f in model.compareFolders where f.lastPathComponent != "Old phone" { model.removeCompareFolder(f) }
+        model.compare()
+        await idle(model)
+        await pause(3)
+        snap(window, out, "8-compare-one-folder")
 
         NSApp.terminate(nil)
     }
@@ -128,6 +166,13 @@ enum Screenshots {
         write(pdf(), d, "Invoice.pdf", daysAgo: 30)
         write(noise(800, seed: 5), d, "weird.xyz")
         makeVideo(d.appendingPathComponent("clip.mov"), hue: 0.05)
+        // more exact copies, so the duplicates list has enough names to need "Show more"
+        write(png(sunset), d, "Sunset beach copy.png")
+        write(jpeg(scan), d, "scan 2 (1).jpg")
+        write(pdf(), d, "Invoice (1).pdf")
+        write(Data("Shopping list\n- milk\n- eggs\n".utf8), d, "notes copy.txt")
+        write(noise(3000, seed: 2), d, "Logo copy.ai")
+        write(noise(5200, seed: 3), d, "Song demo (1).mp3")
 
         let photos = demo.appendingPathComponent("Photos")
         let backup = demo.appendingPathComponent("Backup 2024")

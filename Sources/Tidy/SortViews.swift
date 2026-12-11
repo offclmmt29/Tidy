@@ -31,7 +31,7 @@ struct SortPreview: View {
 
     var body: some View {
         let moves = plan.moves
-        let dupes = moves.filter { $0.category == Planner.duplicatesFolder }
+        let dupes = moves.filter(\.isDuplicate)
         let dupeBytes = dupes.reduce(Int64(0)) { $0 + $1.file.size }
         let total = moves.reduce(Int64(0)) { $0 + $1.file.size }
         let dates = moves.map(\.file.modified).filter { $0 > Date.distantPast }
@@ -55,6 +55,10 @@ struct SortPreview: View {
                 }
             }
 
+            if !dupes.isEmpty {
+                DuplicatesNotice(names: dupes.map(\.file.name))
+            }
+
             FlowLayout(spacing: 12) {
                 ForEach(Categories.everything.filter { counts[$0.name] != nil }, id: \.name) { cat in
                     Drawer(count: counts[cat.name] ?? 0, label: cat.name, color: Color(hex: cat.colorHex))
@@ -62,7 +66,7 @@ struct SortPreview: View {
             }
 
             HStack {
-                Text("This is a preview. Nothing has moved yet." + (dupes.isEmpty ? "" : " \(Fmt.plural(dupes.count, "duplicate")) (\(Fmt.size(dupeBytes))) will go to Duplicates."))
+                Text("This is a preview. Nothing has moved yet.")
                     .font(.system(size: 13)).foregroundColor(Theme.mute)
                 Spacer()
                 Picker("", selection: $model.viewMode) {
@@ -155,6 +159,10 @@ struct SortDone: View {
                 Button("Open in Finder") { model.openFolder(folder) }
                 Button("Undo") { model.undoSort() }
             }
+            let dupes = moved.filter { $0.plan.isDuplicate }
+            if !dupes.isEmpty {
+                DuplicatesNotice(names: dupes.map(\.now.lastPathComponent))
+            }
             VStack(alignment: .leading, spacing: 2) {
                 Text("\(folder.lastPathComponent), tidied").font(.system(size: 24, weight: .bold)).foregroundColor(Theme.ink)
                 Text("\(Fmt.plural(groups.count, "folder")) inside, \(Fmt.short(folder))").font(.system(size: 12.5)).foregroundColor(Theme.mute)
@@ -189,4 +197,46 @@ struct DoneGroup: Identifiable {
     let category: FileCategory
     let files: [DoneMove]
     var id: String { category.name }
+}
+
+/// An orange bar that says how many duplicates Tidy found in the folder.
+struct DuplicatesNotice: View {
+    let names: [String]
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: "doc.on.doc.fill").font(.system(size: 17)).foregroundColor(Theme.amber)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("\(Fmt.plural(names.count, "duplicate")) found in this folder")
+                    .font(.system(size: 14.5, weight: .semibold)).foregroundColor(Theme.ink)
+                let shown = model.showAllDuplicates ? names : Array(names.prefix(3))
+                ForEach(Array(shown.enumerated()), id: \.offset) { _, name in
+                    Text(name).font(.system(size: 12.5)).foregroundColor(Theme.mute).textSelection(.enabled)
+                }
+                if names.count > 3 {
+                    Button {
+                        model.showAllDuplicates.toggle()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: model.showAllDuplicates ? "chevron.up" : "chevron.down")
+                                .font(.system(size: 10, weight: .bold))
+                            Text(model.showAllDuplicates ? "Show less" : "Show more (\(names.count - 3))")
+                        }
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundColor(Theme.amber)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 3)
+                }
+            }
+            Spacer(minLength: 8)
+            Button("Compare in Check Duplicates") { model.compareSortDuplicates() }
+                .disabled(model.busy)
+        }
+        .padding(.horizontal, 14).padding(.vertical, 10)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Theme.amber.opacity(0.10)))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.amber.opacity(0.45), lineWidth: 1))
+    }
 }

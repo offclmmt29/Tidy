@@ -108,6 +108,38 @@ final class TidyCoreTests: XCTestCase {
         XCTAssertNil(RunLog.latest(in: dir))
     }
 
+    func testSortCanFlagDuplicatesWithoutMovingThemAside() throws {
+        try write("song.mp3", "music")
+        try write("song copy.mp3", "music")
+        try write("Images/old.png", "img")
+        try write("new.png", "img")
+        let plan = Planner.planSort(folder: dir, deep: false, separateDuplicates: false)
+        XCTAssertTrue(plan.moves.allSatisfy { $0.category != "Duplicates" })
+        XCTAssertEqual(plan.moves.filter(\.isDuplicate).count, 2)
+        XCTAssertEqual(Set(plan.moves.map(\.category)), ["Audio", "Images"])
+        let outcome = Planner.perform(plan.moves, root: dir)
+        XCTAssertEqual(outcome.moved.count, 3)
+        XCTAssertEqual(read(dir.appendingPathComponent("Images/old.png")), "img")
+        XCTAssertEqual(read(dir.appendingPathComponent("Images/new.png")), "img")
+    }
+
+    func testCompareFromSortPairsEachCopyWithItsOriginal() throws {
+        try write("song.mp3", "music")
+        try write("song copy.mp3", "music")
+        try write("Images/old.png", "img")
+        try write("new.png", "img")
+        let plan = Planner.planSort(folder: dir, deep: false, separateDuplicates: false)
+        let pairs = plan.moves.compactMap { m in m.copyOf.map { (copy: m.from, original: $0) } }
+        let compare = Planner.compareFromSort(folder: dir, pairs: pairs)
+        XCTAssertEqual(compare.sets.count, 2)
+        XCTAssertTrue(compare.sets.allSatisfy { $0.copies.count == 2 && $0.keep == 0 })
+        let moves = Planner.compareMoves(compare)
+        let outcome = Planner.perform(moves[0]!, root: dir)
+        XCTAssertEqual(outcome.moved.count, 2)
+        XCTAssertEqual(read(dir.appendingPathComponent("Images/old.png")), "img")
+        XCTAssertTrue(FileOps.exists(dir.appendingPathComponent("Duplicates")))
+    }
+
     func testUndoNeverReplaces() throws {
         try write("a.txt", "first")
         let plan = Planner.planSort(folder: dir, deep: false)
@@ -144,6 +176,23 @@ final class TidyCoreTests: XCTestCase {
         XCTAssertEqual(outcome.moved.count, 1)
         XCTAssertEqual(read(a.appendingPathComponent("Duplicates/x.mov")), "video")
         XCTAssertEqual(read(b.appendingPathComponent("sub/x copy.mov")), "video")
+    }
+
+    func testCompareOneFolderWithSubfolders() throws {
+        let a = dir.appendingPathComponent("A")
+        try write("x.jpg", "photo", in: a)
+        try write("Trip/x copy.jpg", "photo", in: a)
+        try write("Trip/Day 2/x again.jpg", "photo", in: a)
+        try write("y.txt", "unique", in: a)
+        let plan = Planner.planCompare(folders: [a])
+        XCTAssertEqual(plan.sets.count, 1)
+        XCTAssertEqual(plan.sets[0].copies.count, 3)
+        let moves = Planner.compareMoves(plan)
+        let outcome = Planner.perform(moves[0]!, root: a)
+        XCTAssertEqual(outcome.moved.count, 2)
+        XCTAssertEqual(outcome.failed, [])
+        XCTAssertTrue(outcome.moved.allSatisfy { $0.now.path.contains("/A/Duplicates/") })
+        XCTAssertEqual(Set(Scanner.allFiles(in: a, skip: a.appendingPathComponent("Duplicates")).map(\.name)).count, 2)
     }
 
     func testLargeFileHashing() throws {
