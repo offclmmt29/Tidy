@@ -11,6 +11,8 @@ public struct PlannedMove: Identifiable, Hashable, Sendable {
 
     public var id: String { file.url.path }
     public var from: URL { file.url }
+    /// True when this file is an exact copy of another one.
+    public var isDuplicate: Bool { copyOf != nil }
 }
 
 public struct SortPlan: Sendable {
@@ -56,7 +58,7 @@ public enum Planner {
     /// type. A file that's an exact copy of another (a loose file, or one already sorted into
     /// its type folder) goes into Duplicates instead. With `deep`, copies anywhere in the
     /// subfolders are found too and moved into Duplicates, keeping the oldest copy.
-    public static func planSort(folder: URL, deep: Bool, status: ((String) -> Void)? = nil,
+    public static func planSort(folder: URL, deep: Bool, separateDuplicates: Bool = true, status: ((String) -> Void)? = nil,
                                 cancelled: () -> Bool = { false }) -> SortPlan {
         status?("Looking at files…")
         let loose = Scanner.looseFiles(in: folder)
@@ -89,7 +91,7 @@ public enum Planner {
             let keep = (deep ? nil : group.first { alreadySorted.contains($0.url.path) }) ?? Duplicates.defaultKeeper(group)
             for f in group where f.url.path != keep.url.path && (deep || !alreadySorted.contains(f.url.path)) {
                 copyOf[f.url.path] = keep.url
-                if !loosePaths.contains(f.url.path) { deepExtras.append(f) }
+                if separateDuplicates && !loosePaths.contains(f.url.path) { deepExtras.append(f) }
             }
         }
 
@@ -97,7 +99,7 @@ public enum Planner {
         var moves: [PlannedMove] = []
         for f in loose {
             let keep = copyOf[f.url.path]
-            let cat = keep != nil ? duplicatesFolder : Categories.forFile(named: f.name).name
+            let cat = (keep != nil && separateDuplicates) ? duplicatesFolder : Categories.forFile(named: f.name).name
             let to = FileOps.freeName(folder.appendingPathComponent(cat).appendingPathComponent(f.name), taken: &taken)
             moves.append(PlannedMove(file: f, to: to, category: cat, copyOf: keep))
         }

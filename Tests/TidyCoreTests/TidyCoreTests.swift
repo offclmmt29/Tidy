@@ -108,6 +108,21 @@ final class TidyCoreTests: XCTestCase {
         XCTAssertNil(RunLog.latest(in: dir))
     }
 
+    func testSortCanFlagDuplicatesWithoutMovingThemAside() throws {
+        try write("song.mp3", "music")
+        try write("song copy.mp3", "music")
+        try write("Images/old.png", "img")
+        try write("new.png", "img")
+        let plan = Planner.planSort(folder: dir, deep: false, separateDuplicates: false)
+        XCTAssertTrue(plan.moves.allSatisfy { $0.category != "Duplicates" })
+        XCTAssertEqual(plan.moves.filter(\.isDuplicate).count, 2)
+        XCTAssertEqual(Set(plan.moves.map(\.category)), ["Audio", "Images"])
+        let outcome = Planner.perform(plan.moves, root: dir)
+        XCTAssertEqual(outcome.moved.count, 3)
+        XCTAssertEqual(read(dir.appendingPathComponent("Images/old.png")), "img")
+        XCTAssertEqual(read(dir.appendingPathComponent("Images/new.png")), "img")
+    }
+
     func testUndoNeverReplaces() throws {
         try write("a.txt", "first")
         let plan = Planner.planSort(folder: dir, deep: false)

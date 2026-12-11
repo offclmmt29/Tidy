@@ -31,7 +31,7 @@ struct SortPreview: View {
 
     var body: some View {
         let moves = plan.moves
-        let dupes = moves.filter { $0.category == Planner.duplicatesFolder }
+        let dupes = moves.filter(\.isDuplicate)
         let dupeBytes = dupes.reduce(Int64(0)) { $0 + $1.file.size }
         let total = moves.reduce(Int64(0)) { $0 + $1.file.size }
         let dates = moves.map(\.file.modified).filter { $0 > Date.distantPast }
@@ -55,6 +55,10 @@ struct SortPreview: View {
                 }
             }
 
+            if !dupes.isEmpty {
+                DuplicatesNotice(count: dupes.count, bytes: dupeBytes, sorted: false)
+            }
+
             FlowLayout(spacing: 12) {
                 ForEach(Categories.everything.filter { counts[$0.name] != nil }, id: \.name) { cat in
                     Drawer(count: counts[cat.name] ?? 0, label: cat.name, color: Color(hex: cat.colorHex))
@@ -62,7 +66,7 @@ struct SortPreview: View {
             }
 
             HStack {
-                Text("This is a preview. Nothing has moved yet." + (dupes.isEmpty ? "" : " \(Fmt.plural(dupes.count, "duplicate")) (\(Fmt.size(dupeBytes))) will go to Duplicates."))
+                Text("This is a preview. Nothing has moved yet.")
                     .font(.system(size: 13)).foregroundColor(Theme.mute)
                 Spacer()
                 Picker("", selection: $model.viewMode) {
@@ -155,6 +159,10 @@ struct SortDone: View {
                 Button("Open in Finder") { model.openFolder(folder) }
                 Button("Undo") { model.undoSort() }
             }
+            let dupes = moved.filter { $0.plan.isDuplicate }
+            if !dupes.isEmpty {
+                DuplicatesNotice(count: dupes.count, bytes: dupes.reduce(Int64(0)) { $0 + $1.plan.file.size }, sorted: true)
+            }
             VStack(alignment: .leading, spacing: 2) {
                 Text("\(folder.lastPathComponent), tidied").font(.system(size: 24, weight: .bold)).foregroundColor(Theme.ink)
                 Text("\(Fmt.plural(groups.count, "folder")) inside, \(Fmt.short(folder))").font(.system(size: 12.5)).foregroundColor(Theme.mute)
@@ -189,4 +197,29 @@ struct DoneGroup: Identifiable {
     let category: FileCategory
     let files: [DoneMove]
     var id: String { category.name }
+}
+
+/// An orange bar that says how many duplicates Tidy found in the folder.
+struct DuplicatesNotice: View {
+    let count: Int
+    let bytes: Int64
+    let sorted: Bool
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "doc.on.doc.fill").font(.system(size: 17)).foregroundColor(Theme.amber)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("\(Fmt.plural(count, "duplicate")) found in this folder")
+                    .font(.system(size: 14.5, weight: .semibold)).foregroundColor(Theme.ink)
+                Text((sorted ? "They were sorted by type like everything else" : "They'll be sorted by type like everything else")
+                     + " (\(Fmt.size(bytes))). The orange note on each card shows which file it copies.")
+                    .font(.system(size: 12.5)).foregroundColor(Theme.mute)
+            }
+            Spacer(minLength: 8)
+        }
+        .padding(.horizontal, 14).padding(.vertical, 10)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Theme.amber.opacity(0.10)))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.amber.opacity(0.45), lineWidth: 1))
+    }
 }

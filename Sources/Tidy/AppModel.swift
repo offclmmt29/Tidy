@@ -59,7 +59,6 @@ final class AppModel: ObservableObject {
     // Sort Folder
     @Published var folder: URL?
     @Published var pathText = ""
-    @Published var deep = false
     @Published var sortState: SortState = .empty
     @Published var sortStatus = StatusLine(text: "Choose a folder above, or drop one on this window. Then press Preview.")
     @Published var viewMode: ViewMode = ViewMode(rawValue: UserDefaults.standard.string(forKey: "viewMode") ?? "") ?? .grid {
@@ -183,9 +182,10 @@ final class AppModel: ObservableObject {
         guard canRead(folder) else { setStatus("Tidy can't open \(folder.lastPathComponent). " + accessHelp, error: true); return }
         sortState = .working
         sortStatus = StatusLine(text: "Looking at files…")
-        let deep = self.deep
         run({ relay in
-            Planner.planSort(folder: folder, deep: deep, status: { relay.send($0) }, cancelled: { relay.isCancelled })
+            // Duplicates are only counted and flagged here; they're sorted by type like
+            // everything else. Check Duplicates is where copies get moved aside.
+            Planner.planSort(folder: folder, deep: false, separateDuplicates: false, status: { relay.send($0) }, cancelled: { relay.isCancelled })
         }, then: { [weak self] (plan: SortPlan) in
             guard let self else { return }
             self.sortState = .preview(plan)

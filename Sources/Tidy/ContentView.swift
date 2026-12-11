@@ -171,9 +171,6 @@ struct BottomBar: View {
                 .lineLimit(3)
                 .frame(maxWidth: .infinity, alignment: .leading)
             if model.tab == .sort {
-                Toggle("Find Duplicates", isOn: $model.deep)
-                    .toggleStyle(.checkbox)
-                    .disabled(model.busy)
                 if model.isScanning {
                     Button("Stop") { model.stop() }
                 }
