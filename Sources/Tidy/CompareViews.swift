@@ -121,7 +121,7 @@ struct CopyCard: View {
             if keep {
                 Pill(text: "Keep here", fg: Theme.greenText, bg: Color(hex: "#123d26")).padding(.top, 2)
             } else {
-                Pill(text: "Move to Duplicates", fg: Theme.amber, bg: Color(hex: "#3a2a10")).padding(.top, 2)
+                Pill(text: "Move to \(model.compareDestination?.lastPathComponent ?? "Duplicates")", fg: Theme.amber, bg: Color(hex: "#3a2a10")).padding(.top, 2)
             }
         }
         .padding(8)
