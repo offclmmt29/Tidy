@@ -125,11 +125,24 @@ public enum Planner {
         let found = Duplicates.groups(of: all, progress: { done, total in
             status?("Comparing contents… \(done) of \(total)")
         }, cancelled: cancelled)
-        let sorted = found.groups
-            .map { g in g.sorted { ($0.root, $0.modified, $0.url.path) < ($1.root, $1.modified, $1.url.path) } }
-            .sorted { $0[0].size * Int64($0.count - 1) > $1[0].size * Int64($1.count - 1) }
-        let sets = sorted.enumerated().map { DupeSet(id: $0.offset, copies: $0.element, keep: 0) }
+        let ordered: [[FileItem]] = found.groups.map { (g: [FileItem]) -> [FileItem] in g.sorted(by: copyOrder) }
+        let sorted: [[FileItem]] = ordered.sorted { (a: [FileItem], b: [FileItem]) -> Bool in wasted(a) > wasted(b) }
+        var sets: [DupeSet] = []
+        for (i, copies) in sorted.enumerated() { sets.append(DupeSet(id: i, copies: copies, keep: 0)) }
         return ComparePlan(folders: folders, sets: sets, filesPerFolder: perFolder, scanned: all.count, unreadable: found.unreadable)
+    }
+
+    /// Copies in the first folder first, then oldest first.
+    static func copyOrder(_ a: FileItem, _ b: FileItem) -> Bool {
+        if a.root != b.root { return a.root < b.root }
+        if a.modified != b.modified { return a.modified < b.modified }
+        return a.url.path < b.url.path
+    }
+
+    /// Space the extra copies in a set take up.
+    static func wasted(_ group: [FileItem]) -> Int64 {
+        guard let first = group.first else { return 0 }
+        return first.size * Int64(group.count - 1)
     }
 
     /// The moves for "Move extras to Duplicates": every copy except the one to keep goes into a
