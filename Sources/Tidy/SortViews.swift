@@ -232,6 +232,8 @@ struct DuplicatesNotice: View {
                 }
             }
             Spacer(minLength: 8)
+            Button("Compare in Check Duplicates") { model.compareSortDuplicates() }
+                .disabled(model.busy)
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
         .background(RoundedRectangle(cornerRadius: 10).fill(Theme.amber.opacity(0.10)))

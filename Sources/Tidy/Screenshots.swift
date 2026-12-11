@@ -36,6 +36,28 @@ enum Screenshots {
         snap(window, out, "2b-sort-preview-show-more")
         model.showAllDuplicates = false
 
+        model.compareSortDuplicates()
+        await idle(model)
+        await pause(3)
+        snap(window, out, "2c-compare-from-sort")
+
+        model.moveExtras()
+        await idle(model)
+        await pause(2)
+        snap(window, out, "2d-compare-from-sort-moved")
+
+        model.tab = .sort
+        await idle(model)
+        await pause(3)
+        snap(window, out, "2e-sort-refreshed")
+
+        model.tab = .dupes
+        model.undoCompare()
+        await idle(model)
+        model.tab = .sort
+        await idle(model)
+        await pause(2)
+
         model.viewMode = .list
         await pause(2)
         snap(window, out, "3-sort-list")
@@ -45,6 +67,11 @@ enum Screenshots {
         await idle(model)
         await pause(3)
         snap(window, out, "4-sort-done")
+
+        model.compareSortDuplicates()
+        await idle(model)
+        await pause(3)
+        snap(window, out, "4b-compare-from-done")
 
         model.tab = .dupes
         model.compareFolders = []
