@@ -88,7 +88,13 @@ struct HeaderBar: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                Button("Add folder…") { model.choose() }.disabled(model.busy)
+                VStack(alignment: .trailing, spacing: 6) {
+                    Button("Add folder…") { model.choose() }.disabled(model.busy)
+                        .frame(minWidth: 170, alignment: .trailing)
+                    Button("Choose destination…") { model.chooseDestination() }.disabled(model.busy)
+                        .frame(minWidth: 170, alignment: .trailing)
+                    DestinationLabel()
+                }
             }
         }
         .controlSize(.large)
@@ -195,5 +201,30 @@ struct BottomBar: View {
         .controlSize(.large)
         .padding(.horizontal, 16).padding(.vertical, 10)
         .background(Theme.bar)
+    }
+}
+
+/// Shows where duplicates will go, with an × to go back to the usual Duplicates folders.
+struct DestinationLabel: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        if let dest = model.compareDestination {
+            HStack(spacing: 5) {
+                Image(systemName: "arrow.right").font(.system(size: 10, weight: .bold)).foregroundColor(Theme.amber)
+                Text(dest.lastPathComponent).font(.system(size: 12, weight: .semibold)).foregroundColor(Theme.amber).lineLimit(1)
+                Button {
+                    model.setDestination(nil)
+                } label: {
+                    Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundColor(Theme.mute)
+                        .frame(width: 16, height: 16).contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .help("Stop using this destination")
+            }
+            .help(dest.path)
+        } else {
+            Text("Destination: Duplicates folder in each").font(.system(size: 11.5)).foregroundColor(Theme.mute).lineLimit(1)
+        }
     }
 }

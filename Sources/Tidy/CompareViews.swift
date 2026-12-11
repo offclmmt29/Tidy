@@ -13,8 +13,8 @@ struct CompareContent: View {
             Working(text: model.compareStatus.text)
         case .results(let plan):
             CompareResults(plan: plan)
-        case .done(let folders, let moved, let failed):
-            CompareDone(folders: folders, moved: moved, failed: failed)
+        case .done(let folders, let moved, let failed, let destination):
+            CompareDone(folders: folders, moved: moved, failed: failed, destination: destination)
         case .message(let title, let body):
             EmptyMessage(title: title, detail: body)
         }
@@ -57,7 +57,8 @@ struct CompareResults: View {
             if sets.isEmpty {
                 EmptyMessage(title: "Every file is one of a kind", detail: plan.folders.count == 1 ? "No file appears twice in this folder or its subfolders." : "None of these folders share a file, and none has a file twice.")
             } else {
-                Text("Click a copy to keep it. The other copies move into a Duplicates folder inside the folder they're in. Nothing is deleted.")
+                Text(model.compareDestination.map { "Click a copy to keep it. The other copies move into \($0.lastPathComponent). Nothing is deleted." }
+                     ?? "Click a copy to keep it. The other copies move into a Duplicates folder inside the folder they're in. Nothing is deleted.")
                     .font(.system(size: 13)).foregroundColor(Theme.mute)
                 LazyVStack(alignment: .leading, spacing: 14) {
                     ForEach(sets) { set in
@@ -120,7 +121,7 @@ struct CopyCard: View {
             if keep {
                 Pill(text: "Keep here", fg: Theme.greenText, bg: Color(hex: "#123d26")).padding(.top, 2)
             } else {
-                Pill(text: "Move to Duplicates", fg: Theme.amber, bg: Color(hex: "#3a2a10")).padding(.top, 2)
+                Pill(text: "Move to \(model.compareDestination?.lastPathComponent ?? "Duplicates")", fg: Theme.amber, bg: Color(hex: "#3a2a10")).padding(.top, 2)
             }
         }
         .padding(8)
@@ -142,16 +143,30 @@ struct CompareDone: View {
     let folders: [URL]
     let moved: [DoneMove]
     let failed: Int
+    let destination: URL?
     @EnvironmentObject var model: AppModel
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            OkBar(title: "Done. Moved \(moved.count) extra \(moved.count == 1 ? "copy" : "copies") to Duplicates",
+            OkBar(title: "Done. Moved \(moved.count) extra \(moved.count == 1 ? "copy" : "copies") to \(destination?.lastPathComponent ?? "Duplicates")",
                   subtitle: (failed > 0 ? "\(failed) couldn't be moved and stayed put. " : "") + "Nothing was deleted. One copy of every file stayed where it was.") {
                 Button("Undo") { model.undoCompare() }
             }
+            if let destination, !moved.isEmpty {
+                FolderSection(title: destination.lastPathComponent,
+                              detail: "\(Fmt.plural(moved.count, "file")) · \(Fmt.size(moved.reduce(Int64(0)) { $0 + $1.plan.file.size })) · \(Fmt.short(destination))",
+                              color: Theme.amber,
+                              folder: destination) {
+                    LazyVGrid(columns: cardColumns, alignment: .leading, spacing: 12) {
+                        ForEach(moved) { m in
+                            FileCard(url: m.now, title: m.now.lastPathComponent, detail: Fmt.size(m.plan.file.size),
+                                     note: m.plan.copyOf.map { "Kept copy: \(keptLabel($0))" }) { EmptyView() }
+                        }
+                    }
+                }
+            }
             ForEach(Array(folders.enumerated()), id: \.offset) { i, folder in
-                let here = moved.filter { $0.plan.file.root == i }
+                let here = destination == nil ? moved.filter { $0.plan.file.root == i } : []
                 if !here.isEmpty {
                     FolderSection(title: "\(folder.lastPathComponent) / Duplicates",
                                   detail: "\(Fmt.plural(here.count, "file")) · \(Fmt.size(here.reduce(Int64(0)) { $0 + $1.plan.file.size }))",

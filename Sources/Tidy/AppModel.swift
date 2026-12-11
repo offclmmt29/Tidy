@@ -49,7 +49,7 @@ final class AppModel: ObservableObject {
         case empty
         case working
         case results(ComparePlan)
-        case done(folders: [URL], moved: [DoneMove], failed: Int)
+        case done(folders: [URL], moved: [DoneMove], failed: Int, destination: URL?)
         case message(title: String, body: String)
     }
 
@@ -80,6 +80,8 @@ final class AppModel: ObservableObject {
     @Published var compareFolders: [URL] = []
     @Published var compareState: CompareState = .empty
     @Published var compareStatus = StatusLine(text: "Add one or more folders, then press Compare.")
+    /// Where "Move extras" puts duplicates. nil: a Duplicates folder inside each folder.
+    @Published var compareDestination: URL? = UserDefaults.standard.string(forKey: "compareDestination").map { URL(fileURLWithPath: $0, isDirectory: true) }
 
     private var relay: ProgressRelay?
     private let defaults = UserDefaults.standard
@@ -313,6 +315,34 @@ final class AppModel: ObservableObject {
         return "\(n) folders ready. Press Compare."
     }
 
+    func chooseDestination() {
+        guard !busy else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Choose"
+        panel.message = "Choose where Move extras puts the duplicate copies"
+        if let compareDestination { panel.directoryURL = compareDestination }
+        guard panel.runModal() == .OK, let url = panel.urls.first else { return }
+        setDestination(url)
+    }
+
+    func setDestination(_ raw: URL?) {
+        guard let raw else {
+            compareDestination = nil
+            defaults.removeObject(forKey: "compareDestination")
+            compareStatus = StatusLine(text: "Duplicates will go into a Duplicates folder inside each folder.")
+            return
+        }
+        let url = URL(fileURLWithPath: Safety.normalized(raw), isDirectory: true)
+        if let reason = Safety.refusalReason(for: url) { compareStatus = StatusLine(text: reason, isError: true); return }
+        compareDestination = url
+        defaults.set(url.path, forKey: "compareDestination")
+        compareStatus = StatusLine(text: "Duplicates will go into \(url.lastPathComponent).")
+    }
+
     func removeCompareFolder(_ url: URL) {
         guard !busy else { return }
         compareFolders.removeAll { $0.path == url.path }
@@ -358,7 +388,18 @@ final class AppModel: ObservableObject {
 
     func moveExtras() {
         guard canMoveExtras, case .results(let plan) = compareState else { return }
-        let byRoot = Planner.compareMoves(plan)
+        let destination = compareDestination
+        if let destination {
+            guard FileManager.default.fileExists(atPath: destination.path) else {
+                compareStatus = StatusLine(text: "Can't find the destination folder \(destination.lastPathComponent). If it's on a drive, plug it in, or choose another.", isError: true)
+                return
+            }
+            if let other = plan.folders.first(where: { !Planner.sameDisk($0, destination) }) {
+                compareStatus = StatusLine(text: "\(destination.lastPathComponent) is on a different drive from \(other.lastPathComponent). Tidy never copies and then deletes, so it can only move files to a destination on the same drive. Choose a destination on that drive.", isError: true)
+                return
+            }
+        }
+        let byRoot = Planner.compareMoves(plan, destination: destination)
         compareStatus = StatusLine(text: "Moving…")
         run({ relay -> MoveOutcome in
             var all = MoveOutcome()
@@ -373,7 +414,7 @@ final class AppModel: ObservableObject {
             for m in outcome.moved { Thumbs.shared.alias(from: m.plan.from, to: m.now) }
             self.defaults.set(outcome.logs.map(\.path), forKey: "compareUndoLogs")
             if !outcome.moved.isEmpty { self.sortNeedsRefresh = true }
-            self.compareState = .done(folders: plan.folders, moved: outcome.moved, failed: outcome.failed.count)
+            self.compareState = .done(folders: plan.folders, moved: outcome.moved, failed: outcome.failed.count, destination: destination)
             var text = "Done. \(outcome.moved.count) moved."
             if !outcome.failed.isEmpty { text += " \(outcome.failed.count) couldn't be moved and stayed where they were." }
             self.compareStatus = StatusLine(text: text + " Nothing was deleted.")
