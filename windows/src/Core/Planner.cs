@@ -30,6 +30,9 @@ namespace Tidy.Core
         public string Folder;
         public List<PlannedMove> Moves;
         public int Unreadable;
+        /// <summary>True when files inside subfolders were included too.</summary>
+        public bool IncludeSubfolders;
+        public int NestedCount => Moves.Count(m => m.File.RelativePath.IndexOf('\\') >= 0);
     }
 
     /// <summary>A set of files with identical contents found by Check Duplicates.</summary>
@@ -73,10 +76,11 @@ namespace Tidy.Core
         /// that's an exact copy of another (a loose file, or one already sorted into its type folder)
         /// is marked as a duplicate, but sorted by type like everything else.
         /// </summary>
-        public static SortPlan PlanSort(string folder, Action<string> status = null, Func<bool> cancelled = null)
+        public static SortPlan PlanSort(string folder, Action<string> status = null, Func<bool> cancelled = null,
+                                        bool includeSubfolders = false, bool destinationInside = true)
         {
-            status?.Invoke("Looking at files…");
-            var loose = Scanner.LooseFiles(folder);
+            status?.Invoke(includeSubfolders ? "Looking at files, including subfolders…" : "Looking at files…");
+            var loose = includeSubfolders ? NestedFiles(folder, status, cancelled, destinationInside) : Scanner.LooseFiles(folder);
             var pool = new List<FileItem>(loose);
             var poolPaths = new HashSet<string>(loose.Select(f => f.Path), FileOps.PathComparer);
             var alreadySorted = new HashSet<string>(FileOps.PathComparer);
@@ -112,7 +116,28 @@ namespace Tidy.Core
                 string to = FileOps.FreeName(Path.Combine(folder, cat, f.Name), taken);
                 moves.Add(new PlannedMove(f, to, cat, keep));
             }
-            return new SortPlan { Folder = folder, Moves = moves, Unreadable = found.unreadable };
+            return new SortPlan { Folder = folder, Moves = moves, Unreadable = found.unreadable, IncludeSubfolders = includeSubfolders };
+        }
+
+        /// <summary>True for the names of the folders Tidy sorts into (Images, Documents, Duplicates...).</summary>
+        public static bool IsTypeFolderName(string name) =>
+            Categories.Everything.Any(c => string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase));
+
+        /// <summary>
+        /// Every plain file in folder and all its subfolders, each once. Loose files come first, so they
+        /// get the plain name when two files share one. When files are sorted inside folder itself
+        /// (destinationInside), its type folders are not looked into: they're where files are going.
+        /// </summary>
+        public static List<FileItem> NestedFiles(string folder, Action<string> status, Func<bool> cancelled, bool destinationInside)
+        {
+            var files = Scanner.AllFiles(folder, 0, null, n => status?.Invoke($"Looking at files, including subfolders… {n} files"), cancelled,
+                destinationInside ? (Func<string, bool>)IsTypeFolderName : null);
+            files.Sort((a, b) =>
+            {
+                int da = a.RelativePath.IndexOf('\\') >= 0 ? 1 : 0, db = b.RelativePath.IndexOf('\\') >= 0 ? 1 : 0;
+                return da != db ? da.CompareTo(db) : Native.StrCmpLogicalW(a.RelativePath, b.RelativePath);
+            });
+            return files;
         }
 
         /// <summary>Look through one or more folders (and their subfolders) for files that are exactly the same.</summary>

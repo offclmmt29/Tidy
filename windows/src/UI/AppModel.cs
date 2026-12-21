@@ -117,6 +117,8 @@ namespace Tidy.UI
         public string PathText = "";
         public SortState SortState = SortState.Empty;
         public bool ShowAllDuplicates;
+        /// <summary>"Include Subfolder Contents": sort files inside subfolders too. Off unless the person turns it on.</summary>
+        public bool IncludeSubfolders { get; private set; }
         public StatusLine SortStatus = new StatusLine("Choose a folder above, or drop one on this window. Then press Preview.");
         ViewMode viewMode = Settings.Get("viewMode") == "list" ? ViewMode.List : ViewMode.Grid;
         public ViewMode ViewMode
@@ -265,19 +267,30 @@ namespace Tidy.UI
             if (reason != null) { SetStatus(reason, true); return; }
             if (!CanRead(Folder)) { SetStatus($"Tidy can't open {Fmt.Name(Folder)}. " + AccessHelp, true); return; }
             string folder = Folder;
+            bool nested = IncludeSubfolders;
             SortState = new SortState { Kind = SortKind.Working };
             ShowAllDuplicates = false;
             SortStatus = new StatusLine("Looking at files…");
             Notify();
             // Duplicates are only counted and flagged here; they're sorted by type like everything
             // else. Check Duplicates is where copies get moved aside.
-            Run(r => Planner.PlanSort(folder, r.Send, () => r.IsCancelled), plan =>
+            Run(r => Planner.PlanSort(folder, r.Send, () => r.IsCancelled, nested), plan =>
             {
                 SortState = new SortState { Kind = SortKind.Preview, Plan = plan };
                 var text = plan.Moves.Count == 0 ? "Nothing to do here." : "Check the list, then press Move files. Nothing moves until you do.";
                 if (plan.Unreadable > 0) text += $" {Fmt.Plural(plan.Unreadable, "file")} couldn't be read for the duplicate check, so they'll just be sorted by type.";
                 SortStatus = new StatusLine(text);
             });
+        }
+
+        /// <summary>Turn "Include Subfolder Contents" on or off. A preview on screen is made again so it matches.</summary>
+        public void SetIncludeSubfolders(bool on)
+        {
+            if (Busy || IncludeSubfolders == on) return;
+            IncludeSubfolders = on;
+            if (SortState.Kind == SortKind.Preview && Folder != null) { Preview(); return; }
+            if (SortState.Kind == SortKind.Queue) SortStatus = new StatusLine(QueueReadyText());
+            Notify();
         }
 
         public bool CanMove => !Busy && SortState.Kind == SortKind.Preview && SortState.Plan.Moves.Count > 0;
@@ -340,7 +353,7 @@ namespace Tidy.UI
         string QueueReadyText() =>
             OutputFolder == null
                 ? "Choose an output folder. Each folder in the list gets its own subfolder there. Then press Start sorting."
-                : $"{Fmt.Plural(Queue.Count(q => q.Status != QueueStatus.Done), "folder")} ready. Press Start sorting. You can add more folders first.";
+                : $"{Fmt.Plural(Queue.Count(q => q.Status != QueueStatus.Done), "folder")} ready" + (IncludeSubfolders ? ", including subfolder contents" : "") + ". Press Start sorting. You can add more folders first.";
 
         public void AddToQueue(IEnumerable<string> paths)
         {
@@ -427,6 +440,7 @@ namespace Tidy.UI
             string output = OutputFolder;
             if (!FileOps.IsFolder(output)) { SetStatus($"Can't find the output folder {Fmt.Name(output)}. If it's on a drive, plug it in, or choose another.", true); return; }
             var todo = Queue.Where(q => q.Status != QueueStatus.Done).ToList();
+            bool nested = IncludeSubfolders;
             var unreadable = todo.FirstOrDefault(q => !CanRead(q.Source));
             if (unreadable != null) { SetStatus($"Tidy can't open {Fmt.Name(unreadable.Source)}. If it's on a drive, plug it in. " + AccessHelp, true); return; }
             var crossing = todo.FirstOrDefault(q => !Planner.SameDisk(q.Source, output));
@@ -451,7 +465,7 @@ namespace Tidy.UI
                     try
                     {
                         r.Send($"{Fmt.Name(q.Source)}: looking at files…");
-                        var plan = Planner.PlanSort(q.Source);
+                        var plan = Planner.PlanSort(q.Source, null, null, nested, false);
                         var moves = Planner.Retarget(plan, q.Dest);
                         int total = moves.Count;
                         var o = Planner.Perform(moves, q.Source, (done, _) =>
