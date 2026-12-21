@@ -4,18 +4,23 @@ public enum MoveError: Error, LocalizedError {
     case sourceMissing
     case otherDisk
     case system(Int32)
+    case copyMismatch
+    case cantRemoveOriginal
 
     public var errorDescription: String? {
         switch self {
         case .sourceMissing: return "The file isn't there any more."
         case .otherDisk: return "It would have to go to a different disk, so it was left where it was."
         case .system(let code): return String(cString: strerror(code))
+        case .copyMismatch: return "The copy didn't match the original, so the original was kept."
+        case .cantRemoveOriginal: return "The file was copied but the original couldn't be removed, so nothing was changed."
         }
     }
 }
 
-/// The only ways Tidy changes anything on disk. There is no delete here, and a move can
-/// never replace a file that's already there.
+/// The only ways Tidy changes anything on disk. A move can never replace a file that's already
+/// there. The one delete is the original of a file that was copied to another disk and checked
+/// byte for byte first (see moveOrCopy); it is never used any other way.
 public enum FileOps {
     /// True if anything at all (file, folder, link) has this path.
     public static func exists(_ url: URL) -> Bool {
@@ -71,6 +76,66 @@ public enum FileOps {
             throw MoveError.system(err)
         }
         throw MoveError.system(EEXIST)
+    }
+
+    /// Like moveNoReplace, but when the target is on another disk and `allowCopy` is true, copies
+    /// the file there, checks the copy is identical byte for byte, and only then removes the
+    /// original. If anything goes wrong the original stays and the half-made copy is removed.
+    @discardableResult
+    public static func moveOrCopy(from src: URL, to dest: URL, allowCopy: Bool) throws -> URL {
+        do { return try moveNoReplace(from: src, to: dest) }
+        catch MoveError.otherDisk where allowCopy { }
+        return try copyVerifyRemove(from: src, to: dest)
+    }
+
+    static func copyVerifyRemove(from src: URL, to dest: URL) throws -> URL {
+        guard exists(src) else { throw MoveError.sourceMissing }
+        let fm = FileManager.default
+        for _ in 0..<1000 {
+            let target = freeName(dest)
+            let fd = open(target.path, O_WRONLY | O_CREAT | O_EXCL, 0o644)
+            if fd < 0 {
+                if errno == EEXIST { continue } // someone took the name just now
+                throw MoveError.system(errno)
+            }
+            close(fd)
+            var good = false
+            defer { if !good { try? fm.removeItem(at: target) } } // only ever the copy Tidy just made
+            do { try copyContents(from: src, to: target) } catch { throw MoveError.system(EIO) }
+            guard sameBytes(src, target) else { throw MoveError.copyMismatch }
+            if let date = (try? src.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate {
+                try? fm.setAttributes([.modificationDate: date], ofItemAtPath: target.path)
+            }
+            do { try fm.removeItem(at: src) } catch { throw MoveError.cantRemoveOriginal }
+            good = true
+            return target
+        }
+        throw MoveError.system(EEXIST)
+    }
+
+    private static func chunk(_ h: FileHandle) throws -> Data {
+        try h.read(upToCount: 1 << 20) ?? Data()
+    }
+
+    private static func copyContents(from src: URL, to dst: URL) throws {
+        let input = try FileHandle(forReadingFrom: src)
+        let output = try FileHandle(forWritingTo: dst)
+        defer { try? input.close(); try? output.close() }
+        while true {
+            let data = try chunk(input)
+            if data.isEmpty { break }
+            try output.write(contentsOf: data)
+        }
+    }
+
+    private static func sameBytes(_ a: URL, _ b: URL) -> Bool {
+        guard let x = try? FileHandle(forReadingFrom: a), let y = try? FileHandle(forReadingFrom: b) else { return false }
+        defer { try? x.close(); try? y.close() }
+        while true {
+            guard let dx = try? chunk(x), let dy = try? chunk(y) else { return false }
+            if dx != dy { return false }
+            if dx.isEmpty { return true }
+        }
     }
 
     /// Create the folders needed for `target` under `root`, one at a time, telling `made`

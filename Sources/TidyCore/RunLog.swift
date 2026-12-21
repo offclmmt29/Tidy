@@ -72,7 +72,7 @@ public final class RunLog {
             guard FileOps.exists(src) else { result.missing += 1; continue }
             do {
                 try FileManager.default.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
-                let final = try FileOps.moveNoReplace(from: src, to: dst)
+                let final = try FileOps.moveOrCopy(from: src, to: dst, allowCopy: true) // a file that went to another disk is copied back, checked, then removed
                 result.back += 1
                 if final.path != dst.path { result.renamed += 1 }
             } catch {

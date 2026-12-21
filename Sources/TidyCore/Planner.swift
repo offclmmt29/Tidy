@@ -207,7 +207,35 @@ public enum Planner {
     }
 
     /// Do the moves, writing each one to a log in `root` the moment it happens.
-    public static func perform(_ moves: [PlannedMove], root: URL, progress: ((Int, Int) -> Void)? = nil) -> MoveOutcome {
+    /// For the Sort queue: the same moves as `plan`, but into `dest` (each source gets its own
+    /// output subfolder) instead of inside the source folder.
+    public static func retarget(_ plan: SortPlan, into dest: URL) -> [PlannedMove] {
+        var taken = Set<String>()
+        return plan.moves.map { m in
+            let to = FileOps.freeName(dest.appendingPathComponent(m.category, isDirectory: true).appendingPathComponent(m.file.name), taken: &taken)
+            return PlannedMove(file: m.file, to: to, category: m.category, copyOf: m.copyOf)
+        }
+    }
+
+    /// A folder name for a source folder, safe to create.
+    public static func safeFolderName(_ source: URL) -> String {
+        let name = source.lastPathComponent.replacingOccurrences(of: "/", with: "_").trimmingCharacters(in: .whitespaces)
+        return name.isEmpty ? "Folder" : name
+    }
+
+    /// parent/name, or parent/name (2), name (3)... if that's taken on disk or already handed out.
+    public static func freeFolderName(in parent: URL, name: String, taken: inout Set<String>) -> URL {
+        var candidate = parent.appendingPathComponent(name, isDirectory: true)
+        var n = 2
+        while taken.contains(candidate.path.lowercased()) || FileOps.exists(candidate) {
+            candidate = parent.appendingPathComponent("\(name) (\(n))", isDirectory: true)
+            n += 1
+        }
+        taken.insert(candidate.path.lowercased())
+        return candidate
+    }
+
+    public static func perform(_ moves: [PlannedMove], root: URL, allowCopy: Bool = false, progress: ((Int, Int) -> Void)? = nil) -> MoveOutcome {
         var outcome = MoveOutcome()
         guard !moves.isEmpty else { return outcome }
         let log: RunLog
@@ -220,7 +248,7 @@ public enum Planner {
         for (i, move) in moves.enumerated() {
             do {
                 try FileOps.makeFolders(for: move.to, under: root, made: { log.made($0) })
-                let final = try FileOps.moveNoReplace(from: move.from, to: move.to)
+                let final = try FileOps.moveOrCopy(from: move.from, to: move.to, allowCopy: allowCopy)
                 log.moved(from: move.from, to: final)
                 outcome.moved.append(DoneMove(plan: move, now: final))
             } catch {

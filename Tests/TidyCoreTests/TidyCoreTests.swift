@@ -227,4 +227,39 @@ final class TidyCoreTests: XCTestCase {
         XCTAssertEqual(found.groups.count, 1)
         XCTAssertEqual(Set(found.groups[0].map(\.name)), ["two.bin", "three.bin"])
     }
+
+    func testCopyVerifyRemoveCopiesChecksThenRemovesOriginal() throws {
+        let src = try write("big.mov", "video")
+        let target = dir.appendingPathComponent("elsewhere/big.mov")
+        try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try write("elsewhere/big.mov", "already here")
+        let final = try FileOps.copyVerifyRemove(from: src, to: target)
+        XCTAssertEqual(final.lastPathComponent, "big (1).mov")
+        XCTAssertEqual(read(final), "video")
+        XCTAssertEqual(read(target), "already here")
+        XCTAssertFalse(FileOps.exists(src))
+    }
+
+    func testQueueGivesEachFolderItsOwnSubfolder() throws {
+        let a = dir.appendingPathComponent("qa/Photos", isDirectory: true)
+        let b = dir.appendingPathComponent("qb/Photos", isDirectory: true)
+        let out = dir.appendingPathComponent("out", isDirectory: true)
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        try write("one.jpg", "1", in: a)
+        try write("two.jpg", "2", in: b)
+        var taken = Set<String>()
+        let da = Planner.freeFolderName(in: out, name: Planner.safeFolderName(a), taken: &taken)
+        let db = Planner.freeFolderName(in: out, name: Planner.safeFolderName(b), taken: &taken)
+        XCTAssertEqual(da.lastPathComponent, "Photos")
+        XCTAssertEqual(db.lastPathComponent, "Photos (2)")
+        let oa = Planner.perform(Planner.retarget(Planner.planSort(folder: a, deep: false, separateDuplicates: false), into: da), root: a, allowCopy: true)
+        let ob = Planner.perform(Planner.retarget(Planner.planSort(folder: b, deep: false, separateDuplicates: false), into: db), root: b, allowCopy: true)
+        XCTAssertTrue(oa.failed.isEmpty && ob.failed.isEmpty)
+        XCTAssertEqual(read(da.appendingPathComponent("Images/one.jpg")), "1")
+        XCTAssertEqual(read(db.appendingPathComponent("Images/two.jpg")), "2")
+        XCTAssertEqual(RunLog.undo(try XCTUnwrap(RunLog.latest(in: a))).back, 1)
+        XCTAssertEqual(RunLog.undo(try XCTUnwrap(RunLog.latest(in: b))).back, 1)
+        XCTAssertEqual(read(a.appendingPathComponent("one.jpg")), "1")
+        XCTAssertEqual(read(b.appendingPathComponent("two.jpg")), "2")
+    }
 }
