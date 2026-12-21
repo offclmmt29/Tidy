@@ -238,9 +238,7 @@ namespace Tidy.Core
             return name.Length == 0 ? "Folder" : name;
         }
 
-        /// <summary>parent
-ame, or parent
-ame (2), name (3)... if that's taken on disk or already handed out.</summary>
+        /// <summary>The folder name under parent, or "name (2)", "name (3)"... if that's taken on disk or already handed out.</summary>
         public static string FreeFolderName(string parent, string name, HashSet<string> taken)
         {
             string candidate = Path.Combine(parent, name);
