@@ -8,7 +8,7 @@ struct SortContent: View {
         switch model.sortState {
         case .empty:
             EmptyMessage(title: "Drop a folder here, or press Choose…",
-                         detail: "Drag any folder from Finder onto this window, including folders on external drives. Tidy shows you every move first. Nothing happens until you press Move files, nothing is ever deleted, and Undo puts it all back.")
+                         detail: "Drag any folder from Finder onto this window, including folders on external drives. Pick or drop several to sort them one after another, each into its own subfolder of an output folder. Tidy shows you every move first. Nothing happens until you press Move files, nothing is ever deleted, and Undo puts it all back.")
         case .working:
             Working(text: model.sortStatus.text)
         case .preview(let plan):
@@ -21,6 +21,90 @@ struct SortContent: View {
             SortDone(folder: folder, outcome: outcome)
         case .message(let title, let body):
             EmptyMessage(title: title, detail: body)
+        case .queue:
+            SortQueueView()
+        }
+    }
+}
+
+struct SortQueueView: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if model.queueFinished && !model.busy {
+                let moved = model.queue.reduce(0) { $0 + ($1.outcome?.moved.count ?? 0) }
+                OkBar(title: "Done. Moved \(Fmt.plural(moved, "file"))",
+                      subtitle: "Each folder went into its own subfolder of the output folder. Nothing was deleted.") {
+                    Button("Open output folder") { if let o = model.outputFolder { model.openFolder(o) } }
+                    Button("Undo") { model.undoQueue() }.disabled(model.busy)
+                    Button("Sort Another") { model.sortAnother() }
+                        .buttonStyle(.borderedProminent).tint(Theme.blue).disabled(model.busy)
+                }
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Sort several folders").font(.system(size: 26, weight: .bold)).foregroundColor(Theme.ink)
+                Text("Each folder is sorted by type into its own subfolder of the output folder, named after it. Nothing is deleted.")
+                    .font(.system(size: 12.5)).foregroundColor(Theme.mute)
+            }
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Output folder").font(.system(size: 12)).foregroundColor(Theme.mute)
+                    Text(model.outputFolder.map { Fmt.short($0) } ?? "Not chosen yet. Press Choose output folder…")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(model.outputFolder == nil ? Theme.amber : Theme.ink)
+                }
+                Spacer()
+                Button(model.outputFolder == nil ? "Choose output folder…" : "Change…") { model.chooseOutput() }.disabled(model.busy)
+            }
+            .padding(.horizontal, 14).padding(.vertical, 10)
+            .background(RoundedRectangle(cornerRadius: 10).fill(Theme.card))
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(model.outputFolder == nil ? Theme.amber.opacity(0.6) : Theme.line, lineWidth: 1))
+            ForEach(Array(model.queue.enumerated()), id: \.element.id) { i, item in
+                QueueRow(item: item, color: Theme.folderColor(i))
+            }
+        }
+    }
+}
+
+struct QueueRow: View {
+    let item: QueueItem
+    let color: Color
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Circle().fill(color).frame(width: 10, height: 10)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.source.lastPathComponent).font(.system(size: 14, weight: .semibold)).foregroundColor(Theme.ink)
+                Text(Fmt.short(item.source)).font(.system(size: 12)).foregroundColor(Theme.mute).lineLimit(1)
+                if let dest = item.dest {
+                    Text("→ " + Fmt.short(dest)).font(.system(size: 12)).foregroundColor(Theme.mute).lineLimit(1)
+                }
+            }
+            Spacer()
+            Text(item.text).font(.system(size: 12.5, weight: .medium)).foregroundColor(statusColor).lineLimit(2)
+            if !model.busy && item.status != .done {
+                Button { model.removeFromQueue(item.id) } label: {
+                    Image(systemName: "xmark").font(.system(size: 10, weight: .bold)).foregroundColor(Theme.mute)
+                        .frame(width: 24, height: 24).contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .help("Remove \(item.source.lastPathComponent) from the list")
+            }
+        }
+        .padding(.leading, 14).padding(.trailing, 12).padding(.vertical, 10)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Theme.card))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.line, lineWidth: 1))
+        .help(item.source.path)
+    }
+
+    private var statusColor: Color {
+        switch item.status {
+        case .done: return Theme.greenText
+        case .failed: return Theme.warn
+        case .working: return Theme.blue
+        case .waiting: return Theme.mute
         }
     }
 }
@@ -158,6 +242,8 @@ struct SortDone: View {
                   subtitle: (outcome.failed.isEmpty ? "" : "\(outcome.failed.count) couldn't be moved and stayed put. ") + "Nothing was deleted.") {
                 Button("Open in Finder") { model.openFolder(folder) }
                 Button("Undo") { model.undoSort() }
+                Button("Sort Another") { model.sortAnother() }
+                    .buttonStyle(.borderedProminent).tint(Theme.blue).disabled(model.busy)
             }
             let dupes = moved.filter { $0.plan.isDuplicate }
             if !dupes.isEmpty {

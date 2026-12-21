@@ -24,15 +24,15 @@ Works on Windows 10 and 11. You can also drop a folder onto Tidy.exe to open it 
 
 **Sort Another.** When a sort finishes, press Sort Another to go back to the start screen for the next folder.
 
-**Queue several folders (Windows).** Choose or drop more than one folder, or press Add folders…, to line them up. Pick one output folder: each folder is sorted into its own subfolder there, named after it ("Photos", then "Photos (2)" if the name is taken), with its own progress and Undo.
+**Queue several folders.** Choose or drop more than one folder, or press Add folders…, to line them up. Pick one output folder: each folder is sorted into its own subfolder there, named after it ("Photos", then "Photos (2)" if the name is taken), with its own progress and Undo.
 
 **Undo** puts the last run back.
 
 ## Why it can't lose your files
 
-- The only delete is removing the original of a file that was copied to another drive and checked first (Windows). Duplicates are only moved into a Duplicates folder for you to check.
+- The only delete is removing the original of a file that was copied to another drive and checked first. Duplicates are only moved into a Duplicates folder for you to check.
 - It never overwrites: if a name is taken, the file gets " (1)" added.
-- It moves files by renaming them. If a destination is on another drive (Windows), Tidy first shows a heads-up, then copies the file, checks the copy is identical byte for byte, and only then removes the original. If anything goes wrong the original stays. Undo copies back the same way.
+- It moves files by renaming them. If a destination is on another drive, Tidy first shows a heads-up, then copies the file, checks the copy is identical byte for byte, and only then removes the original. If anything goes wrong the original stays. Undo copies back the same way.
 - Every move is written to a hidden log in the folder the moment it happens, so Undo works even after a restart.
 - It refuses your whole home folder, system folders, Applications and Library, and skips hidden files, apps and photo libraries.
 - Duplicates are found by reading the full contents of every possible match (SHA-256), so a file is only called a duplicate if it's truly identical. Big video files are read a piece at a time.

@@ -30,7 +30,7 @@ struct ContentView: View {
                 RoundedRectangle(cornerRadius: 14)
                     .stroke(Theme.blue, style: StrokeStyle(lineWidth: 3, dash: [10, 6]))
                     .background(RoundedRectangle(cornerRadius: 14).fill(Theme.blue.opacity(0.10)))
-                    .overlay(Text(model.tab == .sort ? "Drop a folder" : "Drop folders to check")
+                    .overlay(Text(model.tab == .sort ? "Drop a folder (or several)" : "Drop folders to check")
                         .font(.system(size: 22, weight: .bold)))
                     .padding(10)
                     .allowsHitTesting(false)
@@ -180,12 +180,23 @@ struct BottomBar: View {
                 if model.isScanning {
                     Button("Stop") { model.stop() }
                 }
+                Button("Add folders…") { model.addFolders() }.disabled(model.busy)
                 Button("Undo last") { model.undoSort() }.disabled(model.busy)
-                Button("Preview") { model.preview() }.disabled(model.busy || model.folder == nil)
-                Button("Move files") { model.moveFiles() }
-                    .buttonStyle(.borderedProminent)
-                    .tint(Theme.blue)
-                    .disabled(!model.canMove)
+                if model.inQueue {
+                    if model.queueFinished {
+                        Button("Sort Another") { model.sortAnother() }
+                            .buttonStyle(.borderedProminent).tint(Theme.blue).disabled(model.busy)
+                    } else {
+                        Button("Start sorting") { model.startQueue() }
+                            .buttonStyle(.borderedProminent).tint(Theme.blue).disabled(!model.canStartQueue)
+                    }
+                } else {
+                    Button("Preview") { model.preview() }.disabled(model.busy || model.folder == nil)
+                    Button("Move files") { model.moveFiles() }
+                        .buttonStyle(.borderedProminent)
+                        .tint(Theme.blue)
+                        .disabled(!model.canMove)
+                }
             } else {
                 if model.isScanning {
                     Button("Stop") { model.stop() }
