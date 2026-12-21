@@ -22,13 +22,17 @@ Works on Windows 10 and 11. You can also drop a folder onto Tidy.exe to open it 
 
 **Check Duplicates.** Add one folder to find copies anywhere inside it and its subfolders, or add several to also find copies shared between them, then press **Compare**. Tidy finds files that are exactly the same, even with different names. You click the copy to keep, then **Move extras to Duplicates** moves the others into a Duplicates folder inside the folder they were in.
 
+**Sort Another.** When a sort finishes, press Sort Another to go back to the start screen for the next folder.
+
+**Queue several folders (Windows).** Choose or drop more than one folder, or press Add folders…, to line them up. Pick one output folder: each folder is sorted into its own subfolder there, named after it ("Photos", then "Photos (2)" if the name is taken), with its own progress and Undo.
+
 **Undo** puts the last run back.
 
 ## Why it can't lose your files
 
-- There's no delete anywhere in Tidy. Duplicates are only moved into a Duplicates folder for you to check.
+- The only delete is removing the original of a file that was copied to another drive and checked first (Windows). Duplicates are only moved into a Duplicates folder for you to check.
 - It never overwrites: if a name is taken, the file gets " (1)" added.
-- It moves files by renaming them. It never copies and then deletes, so a move onto another disk is simply skipped.
+- It moves files by renaming them. If a destination is on another drive (Windows), Tidy first shows a heads-up, then copies the file, checks the copy is identical byte for byte, and only then removes the original. If anything goes wrong the original stays. Undo copies back the same way.
 - Every move is written to a hidden log in the folder the moment it happens, so Undo works even after a restart.
 - It refuses your whole home folder, system folders, Applications and Library, and skips hidden files, apps and photo libraries.
 - Duplicates are found by reading the full contents of every possible match (SHA-256), so a file is only called a duplicate if it's truly identical. Big video files are read a piece at a time.
@@ -37,4 +41,4 @@ Works on Windows 10 and 11. You can also drop a folder onto Tidy.exe to open it 
 
 Mac: Swift and SwiftUI, macOS 13 or newer, Apple-chip and Intel Macs. GitHub builds it on a Mac, runs the safety tests in `Tests/`, takes screenshots, and attaches `Tidy.dmg` to each release. The file logic is in `Sources/TidyCore`, the window in `Sources/Tidy`.
 
-Windows: C# and WPF on .NET Framework 4.8, which every Windows 10 and 11 PC already has, so `Tidy.exe` is one small file. It's in `windows/`: the file logic in `windows/src/Core`, the window in `windows/src/UI`. GitHub builds it on Windows, runs the safety tests on a real Windows machine (including a move between two drives, which must be refused), takes screenshots, and attaches `Tidy.exe` to each release. Moves use Windows' own rename (`MoveFileEx` without the copy or replace flags), so Windows itself refuses to overwrite a file or to copy-then-delete across drives. On Windows, Tidy refuses the whole C: drive, user folders, Windows, Program Files, ProgramData, AppData and the whole of OneDrive.
+Windows: C# and WPF on .NET Framework 4.8, which every Windows 10 and 11 PC already has, so `Tidy.exe` is one small file. It's in `windows/`: the file logic in `windows/src/Core`, the window in `windows/src/UI`. GitHub builds it on Windows, runs the safety tests on a real Windows machine (including a move between two drives, which is refused unless copying is allowed, and then must copy, check and remove the original), takes screenshots, and attaches `Tidy.exe` to each release. Moves use Windows' own rename (`MoveFileEx` without the copy or replace flags), so Windows itself refuses to overwrite a file. Across drives, Tidy does its own checked copy (see above) after the heads-up. On Windows, Tidy refuses the whole C: drive, user folders, Windows, Program Files, ProgramData, AppData and the whole of OneDrive.

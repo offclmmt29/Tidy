@@ -3,7 +3,7 @@ name: Build Tidy
 on:
   push:
     branches: ["**"]
-    paths-ignore: ["README.md", "windows/**", ".github/workflows/windows.yml"]
+    paths-ignore: ["README.md", "VERSION", "windows/**", ".github/workflows/windows.yml"]
   pull_request:
   release:
     types: [published]

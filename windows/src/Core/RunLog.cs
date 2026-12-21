@@ -104,7 +104,7 @@ namespace Tidy.Core
                 try
                 {
                     Directory.CreateDirectory(System.IO.Path.GetDirectoryName(from));
-                    string final = FileOps.MoveNoReplace(to, from);
+                    string final = FileOps.MoveOrCopy(to, from, true); // a file that went to another drive is copied back, checked, then removed
                     result.Back++;
                     if (!FileOps.PathComparer.Equals(final, from)) result.Renamed++;
                 }
