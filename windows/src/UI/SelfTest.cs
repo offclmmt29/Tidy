@@ -31,6 +31,10 @@ namespace Tidy.UI
             Test("Compare in Check Duplicates shows each duplicate beside its original", () => CompareFromSort(work));
             Test("a move to another drive is refused unless copying is allowed, then it's copied, checked and the original removed", () => OtherDrive(work));
             Test("the queue gives each folder its own output subfolder, (2) for clashing names, and Undo puts everything back", () => QueueRoundTrip(work));
+            Test("Include Subfolder Contents off: only loose files are sorted, exactly as before", () => SubfoldersOff(work));
+            Test("Include Subfolder Contents on: every nested file is sorted flat by type, once, and Undo puts them back", () => SubfoldersOn(work));
+            Test("nested files with the same name are numbered, true copies are numbered and flagged", () => SubfoldersClashes(work));
+            Test("nested sorting keeps each queued folder separate and looks into a source's own type folders", () => SubfoldersSeparate(work));
             Test("undo never replaces a file that took the old spot", () => UndoClash(work));
             Test("unsafe folders are refused", Refusals);
             Test("the undo log reads back exactly what it wrote", JsonRoundTrip);
@@ -299,6 +303,118 @@ namespace Tidy.UI
             Check(!File.Exists(Path.Combine(a, "one.jpg")) && !File.Exists(Path.Combine(b, "two.jpg")), "the sources still have their files");
             Check(RunLog.Undo(RunLog.Latest(a)).Back == 1 && RunLog.Undo(RunLog.Latest(b)).Back == 1, "undo didn't put both back");
             Check(File.ReadAllText(Path.Combine(a, "one.jpg")) == "1" && File.ReadAllText(Path.Combine(b, "two.jpg")) == "2", "files not back where they were");
+        }
+
+        static void SubfoldersOff(string work)
+        {
+            var d = Dir(work, "subOff");
+            Put(d, "top.jpg", "t");
+            Put(d, @"a\b\deep.jpg", "d");
+            Put(d, @"a\note.txt", "n");
+            var plan = Planner.PlanSort(d);
+            Check(plan.Moves.Count == 1 && plan.Moves[0].File.Name == "top.jpg", "only top.jpg is planned, got " + string.Join(", ", plan.Moves.Select(m => m.File.RelativePath)));
+            Check(!plan.IncludeSubfolders, "the plan says subfolders were left out");
+            var explicitOff = Planner.PlanSort(d, null, null, false);
+            Check(explicitOff.Moves.Count == 1, "explicit off matches the default");
+        }
+
+        static void SubfoldersOn(string work)
+        {
+            var d = Dir(work, "subOn");
+            Put(d, "top.jpg", "t");
+            Put(d, @"a\b\c\d\e\deep.jpg", "deep");
+            Put(d, @"a\note.txt", "note");
+            Put(d, @"a\b\song.mp3", "song");
+            Put(d, @"z\sheet.xlsx", "sheet");
+            Put(d, @"Images\existing.jpg", "already sorted");
+            Put(d, @".hidden\x.txt", "hidden folder");
+            Put(d, @"a\.dot.txt", "dot");
+            Put(d, @"a\secret.txt", "secret");
+            File.SetAttributes(Path.Combine(d, "a", "secret.txt"), FileAttributes.Hidden);
+            Directory.CreateDirectory(Path.Combine(d, "empty", "nothing"));
+            var before = Snapshot(d);
+            var plan = Planner.PlanSort(d, null, null, true);
+            var from = plan.Moves.Select(m => m.File.RelativePath).OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList();
+            var expected = new[] { "top.jpg", @"a\b\c\d\e\deep.jpg", @"a\note.txt", @"a\b\song.mp3", @"z\sheet.xlsx" }.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList();
+            Check(from.SequenceEqual(expected, StringComparer.OrdinalIgnoreCase), "planned: " + string.Join(", ", from));
+            Check(plan.IncludeSubfolders && plan.NestedCount == 4, "four nested files counted, got " + plan.NestedCount);
+            Check(plan.Moves.Select(m => m.From).Distinct(FileOps.PathComparer).Count() == plan.Moves.Count, "a file is planned twice");
+            Check(plan.Moves.Select(m => m.To).Distinct(FileOps.PathComparer).Count() == plan.Moves.Count, "two files share a destination");
+            Check(plan.Moves.All(m => FileOps.PathComparer.Equals(Path.GetDirectoryName(m.To), Path.Combine(d, m.Category))), "files go flat into the type folders");
+            Check(plan.Moves.Single(m => m.File.Name == "deep.jpg").Category == "Images", "deep.jpg → Images");
+            var outcome = Planner.Perform(plan.Moves, d);
+            Check(outcome.Failed.Count == 0 && outcome.Moved.Count == 5, $"moved {outcome.Moved.Count}, failures: " + string.Join("; ", outcome.Failed));
+            Check(File.Exists(Path.Combine(d, "Images", "deep.jpg")) && File.Exists(Path.Combine(d, "Images", "existing.jpg")), "files landed in Images, existing one untouched");
+            Check(File.Exists(Path.Combine(d, ".hidden", "x.txt")) && File.Exists(Path.Combine(d, "a", ".dot.txt")) && File.Exists(Path.Combine(d, "a", "secret.txt")), "hidden files stay where they were");
+            SameFiles(before, Snapshot(d), false);
+            var again = Planner.PlanSort(d, null, null, true);
+            Check(again.Moves.Count == 0, "sorting again found " + again.Moves.Count + " files (type folders must not be looked into)");
+            var r = RunLog.Undo(RunLog.Latest(d));
+            Check(r.Back == 5 && r.Failed == 0 && r.Missing == 0, $"undo: back {r.Back}, failed {r.Failed}, missing {r.Missing}");
+            SameFiles(before, Snapshot(d), true);
+        }
+
+        static void SubfoldersClashes(string work)
+        {
+            var d = Dir(work, "subClash");
+            Put(d, @"a\pic.png", "first picture", 5);
+            Put(d, @"z\pic.png", "another picture");
+            Put(d, @"a\doc.pdf", "same document", 9);
+            Put(d, @"z\doc.pdf", "same document");
+            Put(d, "readme.txt", "loose");
+            Put(d, @"q\readme.txt", "nested, different");
+            var before = Snapshot(d);
+            var plan = Planner.PlanSort(d, null, null, true);
+            Check(plan.Moves.Count == 6, "expected 6 moves, got " + plan.Moves.Count);
+            var pics = plan.Moves.Where(m => m.File.Name == "pic.png").OrderBy(m => Path.GetFileName(m.To), StringComparer.Ordinal).ToList();
+            Check(pics.Count == 2 && Path.GetFileName(pics[0].To) == "pic (1).png" && Path.GetFileName(pics[1].To) == "pic.png", "pictures: " + string.Join(", ", pics.Select(m => Path.GetFileName(m.To))));
+            Check(pics.All(m => !m.IsDuplicate), "different pictures with one name are numbered, not flagged");
+            var docs = plan.Moves.Where(m => m.File.Name == "doc.pdf").ToList();
+            Check(docs.Count == 2 && docs.Select(m => Path.GetFileName(m.To)).OrderBy(x => x, StringComparer.Ordinal).SequenceEqual(new[] { "doc (1).pdf", "doc.pdf" }), "documents are both moved, one numbered");
+            var copy = docs.Single(m => m.IsDuplicate);
+            Check(copy.File.RelativePath == @"z\doc.pdf" && Path.GetFileName(copy.To) == "doc (1).pdf", "the newer copy is numbered and flagged");
+            Check(copy.CopyOf != null && FileOps.PathComparer.Equals(copy.CopyOf, Path.Combine(d, "a", "doc.pdf")), "flagged as a copy of the older one");
+            Check(Path.GetFileName(plan.Moves.Single(m => m.File.RelativePath == "readme.txt").To) == "readme.txt", "the loose file keeps the plain name");
+            Check(Path.GetFileName(plan.Moves.Single(m => m.File.RelativePath == @"q\readme.txt").To) == "readme (1).txt", "the nested file gets the number");
+            var outcome = Planner.Perform(plan.Moves, d);
+            Check(outcome.Failed.Count == 0, "failures: " + string.Join("; ", outcome.Failed));
+            Check(Directory.GetFiles(Path.Combine(d, "Images")).Length == 2, "both pictures are there");
+            Check(Directory.GetFiles(Path.Combine(d, "Documents")).Length == 4, "nothing was overwritten in Documents");
+            SameFiles(before, Snapshot(d), false);
+            RunLog.Undo(RunLog.Latest(d));
+            SameFiles(before, Snapshot(d), true);
+        }
+
+        static void SubfoldersSeparate(string work)
+        {
+            var a = Dir(work, @"sepA\Trips");
+            var b = Dir(work, @"sepB\Trips");
+            var output = Dir(work, "sepOut");
+            Put(a, @"2023\beach.jpg", "beach photo", 8);
+            Put(b, @"2024\beach.jpg", "beach photo");   // the same file in the other source is not a duplicate of it
+            Put(a, @"2023\a-only.txt", "a");
+            Put(b, @"x\y\b-only.txt", "b");
+            Put(a, @"Images\old.jpg", "kept in a's own Images folder");
+            var taken = new HashSet<string>();
+            string da = Planner.FreeFolderName(output, Planner.SafeFolderName(a), taken);
+            string db = Planner.FreeFolderName(output, Planner.SafeFolderName(b), taken);
+            var pa = Planner.PlanSort(a, null, null, true, false);
+            var pb = Planner.PlanSort(b, null, null, true, false);
+            Check(pa.Moves.Count == 3 && pb.Moves.Count == 2, $"planned {pa.Moves.Count} and {pb.Moves.Count}");
+            Check(pa.Moves.All(m => !m.IsDuplicate) && pb.Moves.All(m => !m.IsDuplicate), "files in different sources are never called duplicates of each other");
+            Check(pa.Moves.Any(m => m.File.RelativePath == @"Images\old.jpg"), "a type-named folder in a queued source is a normal source folder (its files go to the output)");
+            var oa = Planner.Perform(Planner.Retarget(pa, da), a, null, true);
+            var ob = Planner.Perform(Planner.Retarget(pb, db), b, null, true);
+            Check(oa.Failed.Count == 0 && ob.Failed.Count == 0, "queue moves failed");
+            Check(Directory.GetFiles(da, "*", SearchOption.AllDirectories).Length == 3, "A's output holds exactly A's files");
+            Check(Directory.GetFiles(db, "*", SearchOption.AllDirectories).Length == 2, "B's output holds exactly B's files");
+            Check(File.Exists(Path.Combine(da, "Images", "beach.jpg")) && File.Exists(Path.Combine(db, "Images", "beach.jpg")), "each source has its own beach.jpg, no numbering across sources");
+            Check(!File.Exists(Path.Combine(da, "Documents", "b-only.txt")) && File.Exists(Path.Combine(db, "Documents", "b-only.txt")), "B's file is only in B's output");
+            Check(RunLog.Undo(RunLog.Latest(a)).Back == 3 && RunLog.Undo(RunLog.Latest(b)).Back == 2, "undo put everything back");
+            Check(File.Exists(Path.Combine(a, "2023", "beach.jpg")) && File.Exists(Path.Combine(b, "x", "y", "b-only.txt")), "files are back in their nested folders");
+            // sorting inside the folder itself never looks into its own type folders
+            var inside = Planner.PlanSort(a, null, null, true, true);
+            Check(inside.Moves.All(m => !m.File.RelativePath.StartsWith(@"Images\", StringComparison.OrdinalIgnoreCase)), "type folders are skipped when files are sorted inside the folder");
         }
 
         static void UndoClash(string work)

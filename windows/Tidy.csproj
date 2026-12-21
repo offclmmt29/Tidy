@@ -10,7 +10,7 @@
     <RootNamespace>Tidy</RootNamespace>
     <ApplicationIcon>Tidy.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>1.3.0</Version>
+    <Version>1.4.0</Version>
     <Product>Tidy</Product>
     <Company>Tidy</Company>
     <Copyright>Tidy</Copyright>

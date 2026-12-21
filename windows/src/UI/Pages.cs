@@ -53,7 +53,13 @@ namespace Tidy.UI
                     return One(() => Ui.Working(workingLabel));
                 case SortKind.Preview:
                     if (s.Plan.Moves.Count == 0)
-                        return One(() => Ui.EmptyMessage("Already tidy", $"No loose files to sort and no duplicates found in {s.Plan.Folder}."));
+                    {
+                        var none = One(() => Ui.EmptyMessage("Already tidy", s.Plan.IncludeSubfolders
+                            ? $"No files to sort in {s.Plan.Folder} or its subfolders."
+                            : $"No loose files to sort and no duplicates found in {s.Plan.Folder}."));
+                        none.Insert(0, SubfolderToggleBlock());
+                        return none;
+                    }
                     return SortPreview(s.Plan, width);
                 case SortKind.Done:
                     return SortDone(s.Folder, s.Outcome, width);
@@ -62,9 +68,61 @@ namespace Tidy.UI
                 case SortKind.Queue:
                     return SortQueue();
                 default:
-                    return One(() => Ui.EmptyMessage("Drop a folder here, or press Choose…",
+                    var start = One(() => Ui.EmptyMessage("Drop a folder here, or press Choose…",
                         "Drag any folder from File Explorer onto this window, including folders on external drives. Pick or drop several to sort them one after another, each into its own subfolder of an output folder. Tidy shows you every move first. Nothing happens until you press Move files, nothing is ever deleted, and Undo puts it all back."));
+                    start.Insert(0, SubfolderToggleBlock());
+                    return start;
             }
+        }
+
+        static Block SubfolderToggleBlock() => new Block(16, SubfolderToggle);
+
+        /// <summary>The "Include Subfolder Contents" checkbox, shown before sorting starts.</summary>
+        static FrameworkElement SubfolderToggle()
+        {
+            bool on = Model.IncludeSubfolders;
+            var box = new Border
+            {
+                Width = 20, Height = 20, CornerRadius = new CornerRadius(5),
+                BorderThickness = new Thickness(1.5),
+                BorderBrush = Theme.Brush(on ? Theme.Blue : Theme.Mute),
+                Background = on ? Theme.Brush(Theme.Blue) : Brushes.Transparent,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            if (on)
+            {
+                var tick = Ui.Icon("\uE73E", 12, Colors.White);
+                tick.HorizontalAlignment = HorizontalAlignment.Center;
+                box.Child = tick;
+            }
+            var texts = Ui.Column(2,
+                Ui.Text("Include Subfolder Contents", 14, Theme.Ink, FontWeights.SemiBold),
+                Ui.Text(on
+                    ? "On: files inside every nested folder are sorted too, straight into the type folders (Images, Documents…). Each folder you sort stays separate."
+                    : "Off: only files sitting directly in the folder are sorted. Turn on to include files in subfolders too.",
+                    12, Theme.Mute, wrap: true));
+            texts.Margin = new Thickness(12, 0, 0, 0);
+            texts.VerticalAlignment = VerticalAlignment.Center;
+            var row = new Grid();
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.Children.Add(box);
+            Grid.SetColumn(texts, 1);
+            row.Children.Add(texts);
+            var card = new Border
+            {
+                Child = row,
+                Padding = new Thickness(14, 10, 14, 10),
+                Background = Theme.Brush(Theme.Card),
+                BorderBrush = Theme.Brush(on ? Theme.Blue : Theme.Line, on ? 0.7 : 1),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(10),
+                Cursor = Cursors.Hand,
+                ToolTip = "Include files inside subfolders when sorting",
+                Opacity = Model.Busy ? 0.5 : 1,
+            };
+            card.MouseLeftButtonUp += (s, e) => { if (!Model.Busy) Model.SetIncludeSubfolders(!Model.IncludeSubfolders); };
+            return card;
         }
 
         static List<Block> One(Func<FrameworkElement> make) => new List<Block> { new Block(16, make) };
@@ -101,7 +159,9 @@ namespace Tidy.UI
                 stats.Add(Ui.Stat(dupes.Count.ToString(), dupes.Count == 1 ? "duplicate" : "duplicates"));
                 return TitleWithStats(Fmt.Name(plan.Folder), plan.Folder, stats.ToArray());
             }));
-            if (dupes.Count > 0) blocks.Add(new Block(14, () => DuplicatesNotice(dupes.Select(d => d.File.Name).ToList())));
+            blocks.Add(SubfolderToggleBlock());
+            if (dupes.Count > 0) blocks.Add(new Block(14, () => DuplicatesNotice(dupes.Select(d =>
+                plan.IncludeSubfolders ? $"{d.File.RelativePath}  ·  Copy of {FileOps.Relative(d.CopyOf, plan.Folder)}" : d.File.Name).ToList())));
             blocks.Add(new Block(14, () =>
             {
                 var wrap = new WrapPanel();
@@ -281,6 +341,7 @@ namespace Tidy.UI
                     Ui.Button("Undo", Model.UndoQueue, enabled: !Model.Busy),
                     Ui.Button("Sort Another", Model.SortAnother, primary: true, enabled: !Model.Busy))));
             }
+            if (!(Model.QueueFinished && !Model.Busy)) blocks.Add(SubfolderToggleBlock());
             blocks.Add(new Block(16, () => Ui.Column(2,
                 Ui.Text("Sort several folders", 26, Theme.Ink, FontWeights.Bold),
                 Ui.Text("Each folder is sorted by type into its own subfolder of the output folder, named after it. Nothing is deleted.", 12.5, Theme.Mute, wrap: true))));
@@ -391,7 +452,9 @@ namespace Tidy.UI
                 Ui.Button("Undo", Model.UndoSort, enabled: !Model.Busy),
                 Ui.Button("Sort Another", Model.SortAnother, primary: true, enabled: !Model.Busy))));
             var dupes = moved.Where(m => m.Plan.IsDuplicate).ToList();
-            if (dupes.Count > 0) blocks.Add(new Block(16, () => DuplicatesNotice(dupes.Select(d => Path.GetFileName(d.Now)).ToList())));
+            bool nestedRun = moved.Any(m => m.Plan.File.RelativePath.IndexOf('\\') >= 0);
+            if (dupes.Count > 0) blocks.Add(new Block(16, () => DuplicatesNotice(dupes.Select(d =>
+                nestedRun ? $"{Path.GetFileName(d.Now)}  ·  Copy of {Path.GetFileName(d.Plan.CopyOf)}" : Path.GetFileName(d.Now)).ToList())));
             blocks.Add(new Block(16, () => Ui.Column(2,
                 Ui.Text($"{Fmt.Name(folder)}, tidied", 24, Theme.Ink, FontWeights.Bold),
                 Ui.Text($"{Fmt.Plural(groups.Count, "folder")} inside, {folder}", 12.5, Theme.Mute))));

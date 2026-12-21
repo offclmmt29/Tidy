@@ -56,7 +56,8 @@ namespace Tidy.Core
         /// junctions, and the folder skip (Tidy's own Duplicates folder).
         /// </summary>
         public static List<FileItem> AllFiles(string folder, int root = 0, string skip = null,
-                                              Action<int> progress = null, Func<bool> cancelled = null)
+                                              Action<int> progress = null, Func<bool> cancelled = null,
+                                              Func<string, bool> skipTopFolder = null)
         {
             string baseDir = FileOps.Trim(folder);
             var output = new List<FileItem>();
@@ -78,6 +79,8 @@ namespace Tidy.Core
                     if ((attrs & FileAttributes.Directory) != 0)
                     {
                         if (skip != null && FileOps.PathComparer.Equals(FileOps.Trim(e.FullName), FileOps.Trim(skip))) continue;
+                        // a folder directly inside the chosen one that the caller wants left out (such as Tidy's own type folders)
+                        if (skipTopFolder != null && FileOps.PathComparer.Equals(FileOps.Trim(dir.FullName), baseDir) && skipTopFolder(e.Name)) continue;
                         stack.Push((DirectoryInfo)e);
                         continue;
                     }
