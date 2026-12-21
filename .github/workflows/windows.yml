@@ -81,7 +81,7 @@ jobs:
             gh release view $tag *> $null
             if ($LASTEXITCODE -eq 0) { break }
             if ($i -eq 29) {
-              gh release create $tag --target "${{ github.sha }}" --title "Tidy ${{ steps.v.outputs.version }}" --notes "Mac: download Tidy.dmg. Windows: download Tidy.exe."
+              gh release create $tag --target "${{ github.sha }}" --title "Tidy ${{ steps.v.outputs.version }}" --notes "Windows: download Tidy.exe. Mac: the Mac version of this update is not out yet; the previous release has Tidy.dmg."
             }
             Start-Sleep -Seconds 20
           }

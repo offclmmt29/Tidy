@@ -7,15 +7,19 @@ namespace Tidy.Core
 {
     public sealed class MoveException : Exception
     {
-        public MoveException(string message) : base(message) { }
+        /// <summary>True when the move failed only because the target is on a different drive.</summary>
+        public bool IsOtherDisk { get; }
+
+        public MoveException(string message, bool otherDisk = false) : base(message) { IsOtherDisk = otherDisk; }
 
         public static MoveException SourceMissing() => new MoveException("The file isn't there any more.");
-        public static MoveException OtherDisk() => new MoveException("It would have to go to a different drive, so it was left where it was.");
+        public static MoveException OtherDisk() => new MoveException("It would have to go to a different drive, so it was left where it was.", true);
     }
 
     /// <summary>
-    /// The only ways Tidy changes anything on disk. There is no delete here, and a move can never
-    /// replace a file that's already there.
+    /// The only ways Tidy changes anything on disk. A move can never replace a file that's already
+    /// there. The one delete is the original of a file that was copied to another drive and checked
+    /// byte for byte first (see MoveOrCopy); it is never used any other way.
     /// </summary>
     public static class FileOps
     {
@@ -79,6 +83,89 @@ namespace Tidy.Core
                 throw new MoveException(Native.Win32Message(err));
             }
             throw new MoveException("Couldn't find a free name for it.");
+        }
+
+        /// <summary>
+        /// Like MoveNoReplace, but when the target is on another drive and allowCopy is true, copies the
+        /// file there, checks the copy is identical byte for byte, and only then removes the original.
+        /// If anything goes wrong the original stays and the half-made copy is removed.
+        /// </summary>
+        public static string MoveOrCopy(string src, string dest, bool allowCopy)
+        {
+            try { return MoveNoReplace(src, dest); }
+            catch (MoveException e) when (e.IsOtherDisk && allowCopy) { }
+            return CopyVerifyRemove(src, dest);
+        }
+
+        static string CopyVerifyRemove(string src, string dest)
+        {
+            if (!Exists(src)) throw MoveException.SourceMissing();
+            for (int i = 0; i < 1000; i++)
+            {
+                string target = FreeName(dest);
+                FileStream output;
+                try { output = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None); }
+                catch (IOException) when (Exists(target)) { continue; } // taken just now
+                catch (UnauthorizedAccessException) { throw new MoveException("Windows didn't allow Tidy to write there."); }
+                bool good = false;
+                try
+                {
+                    using (output)
+                    using (var input = new FileStream(src, FileMode.Open, FileAccess.Read, FileShare.Read))
+                        input.CopyTo(output, 1 << 20);
+                    if (!SameBytes(src, target)) throw new MoveException("The copy didn't match the original, so the original was kept.");
+                    try { File.SetLastWriteTimeUtc(target, File.GetLastWriteTimeUtc(src)); } catch { }
+                    try
+                    {
+                        File.SetAttributes(src, File.GetAttributes(src) & ~FileAttributes.ReadOnly);
+                        File.Delete(src);
+                    }
+                    catch (Exception)
+                    {
+                        throw new MoveException("The file was copied but the original couldn't be removed (it may be open in another app), so nothing was changed.");
+                    }
+                    good = true;
+                    return target;
+                }
+                catch (MoveException) { throw; }
+                catch (Exception e) { throw new MoveException("Couldn't copy it to the other drive: " + e.Message); }
+                finally
+                {
+                    // only ever removes the copy Tidy itself just made
+                    if (!good) { try { File.Delete(target); } catch { } }
+                }
+            }
+            throw new MoveException("Couldn't find a free name for it.");
+        }
+
+        static bool SameBytes(string a, string b)
+        {
+            using (var x = new FileStream(a, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (var y = new FileStream(b, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            {
+                if (x.Length != y.Length) return false;
+                var bx = new byte[1 << 20];
+                var by = new byte[1 << 20];
+                while (true)
+                {
+                    int n = ReadBlock(x, bx), m = ReadBlock(y, by);
+                    if (n != m) return false;
+                    if (n == 0) return true;
+                    for (int i = 0; i < n; i++) if (bx[i] != by[i]) return false;
+                }
+            }
+        }
+
+        static int ReadBlock(Stream s, byte[] buffer)
+        {
+            int total = 0;
+            while (total < buffer.Length)
+            {
+                int r = s.Read(buffer, total, buffer.Length - total);
+                if (r == 0) break;
+                total += r;
+            }
+            return total;
         }
 
         /// <summary>

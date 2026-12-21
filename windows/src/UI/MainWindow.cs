@@ -102,7 +102,7 @@ namespace Tidy.UI
                 e.Effects = ok ? DragDropEffects.Link : DragDropEffects.None;
                 if (ok && !model.Busy)
                 {
-                    dropText.Text = model.Tab == Tab.Sort ? "Drop a folder" : "Drop folders to check";
+                    dropText.Text = model.Tab == Tab.Sort ? "Drop a folder (or several)" : "Drop folders to check";
                     dropOverlay.Visibility = Visibility.Visible;
                 }
                 e.Handled = true;
@@ -316,9 +316,18 @@ namespace Tidy.UI
             if (model.IsScanning) buttons.Add(Ui.Button("Stop", model.Stop));
             if (model.Tab == Tab.Sort)
             {
+                buttons.Add(Ui.Button("Add folders…", model.AddFolders, enabled: !model.Busy));
                 buttons.Add(Ui.Button("Undo last", model.UndoSort, enabled: !model.Busy));
-                buttons.Add(Ui.Button("Preview", model.Preview, enabled: !model.Busy && model.Folder != null));
-                buttons.Add(Ui.Button("Move files", model.MoveFiles, primary: true, enabled: model.CanMove));
+                if (model.SortState.Kind == SortKind.Queue)
+                {
+                    if (model.QueueFinished) buttons.Add(Ui.Button("Sort Another", model.SortAnother, primary: true, enabled: !model.Busy));
+                    else buttons.Add(Ui.Button("Start sorting", model.StartQueue, primary: true, enabled: model.CanStartQueue));
+                }
+                else
+                {
+                    buttons.Add(Ui.Button("Preview", model.Preview, enabled: !model.Busy && model.Folder != null));
+                    buttons.Add(Ui.Button("Move files", model.MoveFiles, primary: true, enabled: model.CanMove));
+                }
             }
             else
             {

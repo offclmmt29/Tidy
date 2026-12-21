@@ -29,7 +29,8 @@ namespace Tidy.UI
             Test("Check Duplicates works with a single folder", () => CompareOneFolder(work));
             Test("Choose destination moves extras into one folder, renaming clashes", () => CompareDestination(work));
             Test("Compare in Check Duplicates shows each duplicate beside its original", () => CompareFromSort(work));
-            Test("a move to another drive is refused and the file stays put", () => OtherDrive(work));
+            Test("a move to another drive is refused unless copying is allowed, then it's copied, checked and the original removed", () => OtherDrive(work));
+            Test("the queue gives each folder its own output subfolder, (2) for clashing names, and Undo puts everything back", () => QueueRoundTrip(work));
             Test("undo never replaces a file that took the old spot", () => UndoClash(work));
             Test("unsafe folders are refused", Refusals);
             Test("the undo log reads back exactly what it wrote", JsonRoundTrip);
@@ -255,9 +256,49 @@ namespace Tidy.UI
                 Check(File.ReadAllText(Path.Combine(d, "big.mov")) == "video", "the file left its folder");
                 Check(!File.Exists(Path.Combine(target, "big.mov")), "a copy was made on the other drive");
                 Check(!Planner.SameDisk(d, target), "SameDisk sees two drives");
+                // with copying allowed (after the heads-up): copied, checked, original removed, Undo copies it back
+                try
+                {
+                    FileOps.MoveOrCopy(Path.Combine(d, "big.mov"), Path.Combine(target, "big.mov"), false);
+                    throw new Exception("MoveOrCopy copied without permission");
+                }
+                catch (MoveException) { }
+                Check(File.Exists(Path.Combine(d, "big.mov")), "the file left its folder without permission");
+                var item = Scanner.Item(Path.Combine(d, "big.mov"), 0, "big.mov");
+                Check(item != null, "couldn't read the test file");
+                var move = new PlannedMove(item, Path.Combine(target, "Videos", "big.mov"), "Videos", null);
+                var outcome = Planner.Perform(new List<PlannedMove> { move }, d, null, true);
+                Check(outcome.Failed.Count == 0 && outcome.Moved.Count == 1, "cross-drive move failed: " + string.Join("; ", outcome.Failed));
+                Check(File.ReadAllText(Path.Combine(target, "Videos", "big.mov")) == "video", "the copy is missing or different");
+                Check(!File.Exists(Path.Combine(d, "big.mov")), "the original wasn't removed after the copy was checked");
+                var back = RunLog.Undo(RunLog.Latest(d));
+                Check(back.Back == 1 && back.Failed == 0, $"undo across drives: back {back.Back}, failed {back.Failed}");
+                Check(File.ReadAllText(Path.Combine(d, "big.mov")) == "video", "undo didn't bring the file back");
+                Check(!File.Exists(Path.Combine(target, "Videos", "big.mov")), "undo left a copy behind");
                 Report.AppendLine($"      (checked {here} → {other.RootDirectory.FullName})");
             }
             finally { try { Directory.Delete(target, true); } catch { } }
+        }
+
+        static void QueueRoundTrip(string work)
+        {
+            var a = Dir(work, @"qa\Photos");
+            var b = Dir(work, @"qb\Photos");
+            var output = Dir(work, "qout");
+            Put(a, "one.jpg", "1");
+            Put(b, "two.jpg", "2");
+            var taken = new HashSet<string>();
+            string da = Planner.FreeFolderName(output, Planner.SafeFolderName(a), taken);
+            string db = Planner.FreeFolderName(output, Planner.SafeFolderName(b), taken);
+            Check(Path.GetFileName(da) == "Photos" && Path.GetFileName(db) == "Photos (2)", $"names: {Path.GetFileName(da)}, {Path.GetFileName(db)}");
+            Check(Planner.SafeFolderName(@"E:\") == "Drive E", "a drive root gets a usable name");
+            var oa = Planner.Perform(Planner.Retarget(Planner.PlanSort(a), da), a, null, true);
+            var ob = Planner.Perform(Planner.Retarget(Planner.PlanSort(b), db), b, null, true);
+            Check(oa.Failed.Count == 0 && ob.Failed.Count == 0, "queue moves failed");
+            Check(File.Exists(Path.Combine(da, "Images", "one.jpg")) && File.Exists(Path.Combine(db, "Images", "two.jpg")), "each folder got its own subfolder");
+            Check(!File.Exists(Path.Combine(a, "one.jpg")) && !File.Exists(Path.Combine(b, "two.jpg")), "the sources still have their files");
+            Check(RunLog.Undo(RunLog.Latest(a)).Back == 1 && RunLog.Undo(RunLog.Latest(b)).Back == 1, "undo didn't put both back");
+            Check(File.ReadAllText(Path.Combine(a, "one.jpg")) == "1" && File.ReadAllText(Path.Combine(b, "two.jpg")) == "2", "files not back where they were");
         }
 
         static void UndoClash(string work)

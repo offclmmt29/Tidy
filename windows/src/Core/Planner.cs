@@ -217,8 +217,45 @@ namespace Tidy.Core
             return byRoot;
         }
 
+        /// <summary>
+        /// For the Sort queue: the same moves as plan, but into destFolder (each source gets its own
+        /// output subfolder) instead of inside the source folder.
+        /// </summary>
+        public static List<PlannedMove> Retarget(SortPlan plan, string destFolder)
+        {
+            var taken = new HashSet<string>();
+            return plan.Moves.Select(m => new PlannedMove(m.File,
+                FileOps.FreeName(Path.Combine(destFolder, m.Category, m.File.Name), taken), m.Category, m.CopyOf)).ToList();
+        }
+
+        /// <summary>A folder name for a source folder, safe to create: "E:" becomes "Drive E".</summary>
+        public static string SafeFolderName(string source)
+        {
+            string name = FileOps.NameOf(source);
+            if (name.Length == 2 && name[1] == ':') return "Drive " + char.ToUpperInvariant(name[0]);
+            var bad = Path.GetInvalidFileNameChars();
+            name = new string(name.Select(c => Array.IndexOf(bad, c) >= 0 ? '_' : c).ToArray()).Trim().TrimEnd('.');
+            return name.Length == 0 ? "Folder" : name;
+        }
+
+        /// <summary>parent
+ame, or parent
+ame (2), name (3)... if that's taken on disk or already handed out.</summary>
+        public static string FreeFolderName(string parent, string name, HashSet<string> taken)
+        {
+            string candidate = Path.Combine(parent, name);
+            int n = 2;
+            while (taken.Contains(candidate.ToLowerInvariant()) || FileOps.Exists(candidate))
+            {
+                candidate = Path.Combine(parent, $"{name} ({n})");
+                n++;
+            }
+            taken.Add(candidate.ToLowerInvariant());
+            return candidate;
+        }
+
         /// <summary>Do the moves, writing each one to a log in root the moment it happens.</summary>
-        public static MoveOutcome Perform(List<PlannedMove> moves, string root, Action<int, int> progress = null)
+        public static MoveOutcome Perform(List<PlannedMove> moves, string root, Action<int, int> progress = null, bool allowCopy = false)
         {
             var outcome = new MoveOutcome();
             if (moves.Count == 0) return outcome;
@@ -238,7 +275,7 @@ namespace Tidy.Core
                     try
                     {
                         FileOps.MakeFolders(move.To, root, log.Made);
-                        string final = FileOps.MoveNoReplace(move.From, move.To);
+                        string final = FileOps.MoveOrCopy(move.From, move.To, allowCopy);
                         log.Moved(move.From, final);
                         outcome.Moved.Add(new DoneMove { Plan = move, Now = final });
                     }
