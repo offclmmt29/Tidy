@@ -11,14 +11,14 @@ namespace Tidy.UI
     /// <summary>Passes progress text from background work to the window, at most ten times a second.</summary>
     public sealed class ProgressRelay
     {
-        readonly Action<string> post;
+        readonly Action<string, double> post;
         DateTime last = DateTime.MinValue;
         volatile bool cancelled;
         readonly object gate = new object();
 
-        public ProgressRelay(Action<string> post) { this.post = post; }
+        public ProgressRelay(Action<string, double> post) { this.post = post; }
 
-        public void Send(string text)
+        public void Send(string text, double fraction = -1)
         {
             bool due;
             lock (gate)
@@ -27,7 +27,7 @@ namespace Tidy.UI
                 due = (now - last).TotalSeconds > 0.1;
                 if (due) last = now;
             }
-            if (due) Application.Current?.Dispatcher.BeginInvoke(new Action(() => post(text)));
+            if (due) Application.Current?.Dispatcher.BeginInvoke(new Action(() => post(text, fraction)));
         }
 
         public void Cancel() => cancelled = true;
@@ -44,26 +44,24 @@ namespace Tidy.UI
     public enum Tab { Sort, Dupes }
     public enum ViewMode { Grid, List }
 
-    public enum SortKind { Empty, Working, Preview, Done, Message, Queue }
+    public enum SortKind { Empty, Working, Preview, Done, Message }
 
-    public enum QueueStatus { Waiting, Working, Done, Failed }
-
-    /// <summary>One folder waiting in the Sort queue, with its own output subfolder.</summary>
-    public sealed class QueueItem
+    /// <summary>One folder being sorted: where its files are, where its type folders go, and what happened.</summary>
+    public sealed class SortJob
     {
         public string Source;
-        public string Dest;
-        public QueueStatus Status = QueueStatus.Waiting;
-        public string Text = "Waiting";
+        /// <summary>The folder the type folders (Images, Documents...) are made in: the source itself, or its own subfolder of the output folder.</summary>
+        public string Root;
+        public SortPlan Plan;
+        public List<PlannedMove> Moves;
         public MoveOutcome Outcome;
-        public string Log;
+        public bool Started;
     }
+
     public sealed class SortState
     {
         public SortKind Kind;
-        public SortPlan Plan;
-        public string Folder;
-        public MoveOutcome Outcome;
+        public List<SortJob> Jobs = new List<SortJob>();
         public string Title, Body;
         public static SortState Empty => new SortState { Kind = SortKind.Empty };
     }
@@ -75,9 +73,15 @@ namespace Tidy.UI
         public ComparePlan Plan;
         public List<string> Folders;
         public List<DoneMove> Moved;
-        public int Failed;
+        public List<string> FailedList = new List<string>();
+        public int Failed => FailedList.Count;
+        /// <summary>Moves still to do, by folder: files that were skipped, or not started because the run stopped.</summary>
+        public Dictionary<int, List<PlannedMove>> Pending = new Dictionary<int, List<PlannedMove>>();
+        public bool Interrupted;
+        public string Missing;
         public string Destination;
         public string Title, Body;
+        public bool HasPending => Pending.Values.Any(v => v.Count > 0);
         public static CompareState Empty => new CompareState { Kind = CompareKind.Empty };
     }
 
@@ -101,7 +105,7 @@ namespace Tidy.UI
                 tab = value;
                 Notify();
                 // Coming back to Sort Folder after moving or putting back duplicates there:
-                // look at the folder again so the list matches what's on disk now.
+                // look at the folders again so the list matches what's on disk now.
                 if (tab == Tab.Sort && old != Tab.Sort && sortNeedsRefresh)
                 {
                     sortNeedsRefresh = false;
@@ -111,15 +115,22 @@ namespace Tidy.UI
         }
         bool sortNeedsRefresh;
         public bool Busy { get; private set; }
+        /// <summary>0 to 1 while files are moving, otherwise -1.</summary>
+        public double Progress { get; private set; } = -1;
 
         // Sort Folder
-        public string Folder;
-        public string PathText = "";
+        /// <summary>The folders chosen to sort, shown as pills. Each is sorted on its own.</summary>
+        public List<string> SortFolders = new List<string>();
+        /// <summary>Optional: each folder gets its own subfolder in here. Null: each folder is sorted inside itself.</summary>
+        public string SortOutput;
         public SortState SortState = SortState.Empty;
         public bool ShowAllDuplicates;
-        /// <summary>"Include Subfolder Contents": sort files inside subfolders too. Off unless the person turns it on.</summary>
-        public bool IncludeSubfolders { get; private set; }
-        public StatusLine SortStatus = new StatusLine("Choose a folder above, or drop one on this window. Then press Preview.");
+        /// <summary>"Include Subfolder Contents" on Sort Folder: off unless the person turns it on.</summary>
+        public bool IncludeSubSort { get; private set; }
+        /// <summary>"Include Subfolder Contents" on Check Duplicates: its own setting, on to begin with.</summary>
+        public bool IncludeSubDupes { get; private set; } = true;
+        public bool IncludeSubfolders => Tab == Tab.Sort ? IncludeSubSort : IncludeSubDupes;
+        public StatusLine SortStatus = new StatusLine("");
         ViewMode viewMode = Settings.Get("viewMode") == "list" ? ViewMode.List : ViewMode.Grid;
         public ViewMode ViewMode
         {
@@ -130,26 +141,17 @@ namespace Tidy.UI
         // Check Duplicates
         public List<string> CompareFolders = new List<string>();
         public CompareState CompareState = CompareState.Empty;
-        public StatusLine CompareStatus = new StatusLine("Add one or more folders, then press Compare.");
+        public StatusLine CompareStatus = new StatusLine("");
         /// <summary>Where "Move extras" puts duplicates. null: a Duplicates folder inside each folder.</summary>
         public string CompareDestination = Settings.Get("compareDestination");
 
-        // Sort queue: several folders, one output folder, each source in its own subfolder of it
-        public List<QueueItem> Queue = new List<QueueItem>();
-        public string OutputFolder;
-        public bool QueueFinished => Queue.Count > 0 && Queue.All(q => q.Status == QueueStatus.Done || q.Status == QueueStatus.Failed);
-        public bool CanStartQueue => !Busy && SortState.Kind == SortKind.Queue && OutputFolder != null && Queue.Any(q => q.Status != QueueStatus.Done);
-        DateTime lastQueueDraw = DateTime.MinValue;
-
         ProgressRelay relay;
         public Window Owner;
+        string sortNote;
 
         AppModel()
         {
-            var saved = Settings.Get("folder");
-            if (saved != null) { Folder = saved; PathText = saved; }
             CompareFolders = Settings.GetList("compareFolders");
-            if (CompareFolders.Count > 0) CompareStatus = new StatusLine(ReadyText(CompareFolders.Count));
         }
 
         public StatusLine Status => Tab == Tab.Sort ? SortStatus : CompareStatus;
@@ -162,26 +164,14 @@ namespace Tidy.UI
 
         // MARK: Picking folders
 
+        /// <summary>The "+" button: pick one or more folders to add.</summary>
         public void Choose()
         {
             if (Busy) return;
             bool dupes = Tab == Tab.Dupes;
-            var picked = Shell.PickFolders(Owner,
-                dupes ? "Choose folders to check for duplicates" : "Choose a folder to sort (or several to queue)",
-                dupes ? "Add" : "Choose", true, dupes ? null : Folder);
+            var picked = Shell.PickFolders(Owner, dupes ? "Choose folders to check for duplicates" : "Choose folders to sort", dupes ? "Add" : "Choose", true, null);
             if (picked.Count == 0) return;
-            if (dupes) AddCompareFolders(picked);
-            else if (picked.Count == 1 && SortState.Kind != SortKind.Queue) UseFolder(picked[0]);
-            else AddToQueue(picked);
-        }
-
-        /// <summary>"Add folders…": adds to the Sort queue (the folder being previewed joins it).</summary>
-        public void AddFolders()
-        {
-            if (Busy) return;
-            var picked = Shell.PickFolders(Owner, "Choose folders to add to the queue", "Add", true, Folder);
-            if (picked.Count == 0) return;
-            AddToQueue(picked);
+            if (dupes) AddCompareFolders(picked); else AddSortFolders(picked);
         }
 
         /// <summary>Folders dropped on the window or on Tidy.exe.</summary>
@@ -189,32 +179,7 @@ namespace Tidy.UI
         {
             var folders = paths.Where(FileOps.IsFolder).ToList();
             if (folders.Count == 0) { SetStatus("Drop a folder, not a file.", true); return; }
-            if (Tab != Tab.Sort) AddCompareFolders(folders);
-            else if (folders.Count == 1 && SortState.Kind != SortKind.Queue) UseFolder(folders[0]);
-            else AddToQueue(folders);
-        }
-
-        public void UsePathText()
-        {
-            var p = (PathText ?? "").Trim().Trim('"', '\'');
-            if (p.Length == 0) { SetStatus("Type or choose a folder first.", true); return; }
-            UseFolder(p);
-        }
-
-        public void UseFolder(string raw)
-        {
-            if (Busy) return;
-            if (SortState.Kind == SortKind.Queue) { AddToQueue(new[] { raw }); return; }
-            string url;
-            try { url = Safety.Normalized(raw); }
-            catch { SetStatus($"Can't find a folder at {raw}. Check the name.", true); return; }
-            PathText = url;
-            if (!FileOps.IsFolder(url)) { SetStatus($"Can't find a folder at {url}. Check the name.", true); return; }
-            var reason = Safety.RefusalReason(url);
-            if (reason != null) { SortState = SortState.Empty; SetStatus(reason, true); Notify(); return; }
-            Folder = url;
-            Settings.Set("folder", url);
-            Preview();
+            if (Tab != Tab.Sort) AddCompareFolders(folders); else AddSortFolders(folders);
         }
 
         static bool CanRead(string folder)
@@ -224,12 +189,21 @@ namespace Tidy.UI
 
         const string AccessHelp = "Check that it's still there and that your Windows account is allowed to open it.";
 
+        bool Confirm(string title, string text)
+        {
+            var r = Owner != null
+                ? MessageBox.Show(Owner, text, title, MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel)
+                : MessageBox.Show(text, title, MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel);
+            return r == MessageBoxResult.OK;
+        }
+
         // MARK: Background work
 
         void Run<T>(Func<ProgressRelay, T> work, Action<T> finish)
         {
             Busy = true;
-            var r = new ProgressRelay(text => { if (Busy) SetStatus(text); });
+            Progress = -1;
+            var r = new ProgressRelay((text, f) => { if (Busy) { Progress = f; SetStatus(text); } });
             relay = r;
             Notify(false);
             var ui = TaskScheduler.FromCurrentSynchronizationContext();
@@ -238,6 +212,7 @@ namespace Tidy.UI
                 {
                     relay = null;
                     Busy = false;
+                    Progress = -1;
                     if (t.IsFaulted)
                     {
                         App.Log("background work failed: " + t.Exception);
@@ -253,76 +228,249 @@ namespace Tidy.UI
         }
 
         public bool IsScanning =>
-            Busy && ((Tab == Tab.Sort && SortState.Kind == SortKind.Working) || (Tab == Tab.Dupes && CompareState.Kind == CompareKind.Working));
+            Busy && ((Tab == Tab.Sort && SortState.Kind == SortKind.Working && !moving) || (Tab == Tab.Dupes && CompareState.Kind == CompareKind.Working));
+        bool moving;
 
         public void Stop() { relay?.Cancel(); SetStatus("Stopping…"); }
 
-        // MARK: Sort Folder
-
-        public void Preview()
-        {
-            if (Busy) return;
-            if (Folder == null) { SetStatus("Choose a folder first.", true); return; }
-            var reason = Safety.RefusalReason(Folder);
-            if (reason != null) { SetStatus(reason, true); return; }
-            if (!CanRead(Folder)) { SetStatus($"Tidy can't open {Fmt.Name(Folder)}. " + AccessHelp, true); return; }
-            string folder = Folder;
-            bool nested = IncludeSubfolders;
-            SortState = new SortState { Kind = SortKind.Working };
-            ShowAllDuplicates = false;
-            SortStatus = new StatusLine("Looking at files…");
-            Notify();
-            // Duplicates are only counted and flagged here; they're sorted by type like everything
-            // else. Check Duplicates is where copies get moved aside.
-            Run(r => Planner.PlanSort(folder, r.Send, () => r.IsCancelled, nested), plan =>
-            {
-                SortState = new SortState { Kind = SortKind.Preview, Plan = plan };
-                var text = plan.Moves.Count == 0 ? "Nothing to do here." : "Check the list, then press Move files. Nothing moves until you do.";
-                if (plan.Unreadable > 0) text += $" {Fmt.Plural(plan.Unreadable, "file")} couldn't be read for the duplicate check, so they'll just be sorted by type.";
-                SortStatus = new StatusLine(text);
-            });
-        }
-
-        /// <summary>Turn "Include Subfolder Contents" on or off. A preview on screen is made again so it matches.</summary>
+        /// <summary>Turn "Include Subfolder Contents" on or off for the tab being shown. A list on screen is made again so it matches.</summary>
         public void SetIncludeSubfolders(bool on)
         {
             if (Busy || IncludeSubfolders == on) return;
-            IncludeSubfolders = on;
-            if (SortState.Kind == SortKind.Preview && Folder != null) { Preview(); return; }
-            if (SortState.Kind == SortKind.Queue) SortStatus = new StatusLine(QueueReadyText());
-            Notify();
+            if (Tab == Tab.Sort)
+            {
+                IncludeSubSort = on;
+                if (on)
+                {
+                    var kept = Planner.DropInner(SortFolders, out var left);
+                    if (left.Count > 0)
+                    {
+                        SortFolders = kept;
+                        sortNote = $"{string.Join(", ", left.Select(Fmt.Name))} left out: it's inside another folder in the list, which already includes its subfolders.";
+                    }
+                }
+                if (SortState.Kind == SortKind.Preview && SortFolders.Count > 0) { Preview(); return; }
+                if (sortNote != null) { SortStatus = new StatusLine(sortNote, true); sortNote = null; }
+                Notify();
+            }
+            else
+            {
+                IncludeSubDupes = on;
+                if (on)
+                {
+                    var kept = Planner.DropInner(CompareFolders, out var left);
+                    if (left.Count > 0)
+                    {
+                        CompareFolders = kept; SaveCompareFolders();
+                        CompareStatus = new StatusLine($"{string.Join(", ", left.Select(Fmt.Name))} left out: it's inside another folder in the list, which already includes its subfolders.", true);
+                    }
+                }
+                if (CompareState.Kind == CompareKind.Results && CompareFolders.Count > 0) { Compare(); return; }
+                if (CompareState.Kind == CompareKind.Results) CompareState = CompareState.Empty;
+                Notify();
+            }
         }
 
-        public bool CanMove => !Busy && SortState.Kind == SortKind.Preview && SortState.Plan.Moves.Count > 0;
+        // MARK: Sort Folder
+
+        public void AddSortFolders(IEnumerable<string> paths)
+        {
+            if (Busy) return;
+            // a finished batch is over: new folders start a new one
+            if (SortState.Kind == SortKind.Done || SortState.Kind == SortKind.Message) SortFolders = new List<string>();
+            var messages = new List<string>();
+            int added = 0;
+            foreach (var raw in paths)
+            {
+                string url;
+                try { url = Safety.Normalized(raw); } catch { messages.Add($"Can't find a folder at {raw}."); continue; }
+                if (!FileOps.IsFolder(url)) { messages.Add($"Can't find a folder at {url}. Check the name."); continue; }
+                var reason = Safety.RefusalReason(url);
+                if (reason != null) { messages.Add(reason); continue; }
+                if (SortFolders.Any(f => FileOps.PathComparer.Equals(f, url))) { messages.Add($"{Fmt.Name(url)} is already in the list."); continue; }
+                if (IncludeSubSort)
+                {
+                    var outer = SortFolders.FirstOrDefault(f => FileOps.IsInside(url, f));
+                    if (outer != null) { messages.Add($"{Fmt.Name(url)} left out: it's inside {Fmt.Name(outer)}, which already includes its subfolders."); continue; }
+                    var inner = SortFolders.Where(f => FileOps.IsInside(f, url)).ToList();
+                    foreach (var f in inner) { SortFolders.Remove(f); messages.Add($"{Fmt.Name(f)} left out: it's inside {Fmt.Name(url)}, which already includes its subfolders."); }
+                }
+                if (SortOutput != null && (FileOps.PathComparer.Equals(url, SortOutput) || FileOps.IsInside(url, SortOutput) || FileOps.IsInside(SortOutput, url)))
+                { messages.Add($"{Fmt.Name(url)} and the output folder are inside one another."); continue; }
+                SortFolders.Add(url);
+                added++;
+            }
+            sortNote = messages.Count > 0 ? messages[0] : null;
+            if (added == 0 && SortFolders.Count == 0)
+            {
+                SortState = SortState.Empty;
+                SetStatus(sortNote ?? "Nothing to add.", true);
+                sortNote = null;
+                Notify();
+                return;
+            }
+            if (added == 0) { if (sortNote != null) SetStatus(sortNote, true); sortNote = null; return; }
+            Preview();
+        }
+
+        public void RemoveSortFolder(string folder)
+        {
+            if (Busy) return;
+            SortFolders.RemoveAll(f => FileOps.PathComparer.Equals(f, folder));
+            SortStatus = new StatusLine("");
+            if (SortFolders.Count == 0) { SortState = SortState.Empty; Notify(); return; }
+            if (SortState.Kind == SortKind.Done || SortState.Kind == SortKind.Message) { Notify(); return; }
+            Preview();
+        }
+
+        /// <summary>Look at every folder in the list and show what would move. Nothing moves yet.</summary>
+        public void Preview()
+        {
+            if (Busy) return;
+            if (SortFolders.Count == 0) { SortState = SortState.Empty; SetStatus("Add a folder first.", true); return; }
+            var bad = SortFolders.FirstOrDefault(f => !CanRead(f));
+            if (bad != null) { SetStatus($"Tidy can't open {Fmt.Name(bad)}. If it's on a drive, plug it in. " + AccessHelp, true); return; }
+            string output = SortOutput;
+            if (output != null && !FileOps.IsFolder(output)) { SetStatus($"Can't find the output folder {Fmt.Name(output)}. If it's on a drive, plug it in, or clear it.", true); return; }
+            var folders = SortFolders.ToList();
+            bool nested = IncludeSubSort;
+            SortState = new SortState { Kind = SortKind.Working };
+            ShowAllDuplicates = false;
+            moving = false;
+            SortStatus = new StatusLine("Looking at files…");
+            Notify();
+            Run(r =>
+            {
+                var jobs = new List<SortJob>();
+                var taken = new HashSet<string>();
+                foreach (var f in folders)
+                {
+                    if (r.IsCancelled) return null;
+                    string name = Fmt.Name(f);
+                    // Duplicates are only counted and flagged here; they're sorted by type like everything
+                    // else. Check Duplicates is where copies get moved aside.
+                    var plan = Planner.PlanSort(f, t => r.Send(folders.Count > 1 ? name + ": " + t : t), () => r.IsCancelled, nested, output == null);
+                    string root = output == null ? f : Planner.FreeFolderName(output, Planner.SafeFolderName(f), taken);
+                    var moves = output == null ? plan.Moves : Planner.Retarget(plan, root);
+                    jobs.Add(new SortJob { Source = f, Root = root, Plan = plan, Moves = moves });
+                }
+                return jobs;
+            }, jobs =>
+            {
+                if (jobs == null) { SortState = SortState.Empty; SortStatus = new StatusLine("Stopped."); return; }
+                SortState = new SortState { Kind = SortKind.Preview, Jobs = jobs };
+                SortStatus = sortNote != null ? new StatusLine(sortNote, true) : new StatusLine("");
+                sortNote = null;
+            });
+        }
+
+        public bool CanMove => !Busy && SortState.Kind == SortKind.Preview && SortState.Jobs.Any(j => j.Moves.Count > 0);
 
         public void MoveFiles()
         {
             if (!CanMove) return;
-            var plan = SortState.Plan;
-            int total = plan.Moves.Count;
+            var jobs = SortState.Jobs.Where(j => j.Moves.Count > 0).ToList();
+            if (IncludeSubSort && jobs.Any(j => j.Plan.NestedCount > 0) &&
+                !Confirm("Move files out of subfolders?",
+                    "Include Subfolder Contents is on, so files inside subfolders will move out into the type folders (Images, Documents…). " +
+                    "Projects or albums kept together in a subfolder will be split up. Undo puts everything back.\n\nPress OK to move."))
+                return;
+            if (SortOutput != null && !FileOps.IsFolder(SortOutput)) { SetStatus($"Can't find the output folder {Fmt.Name(SortOutput)}. If it's on a drive, plug it in, or clear it.", true); return; }
+            var gone = jobs.Select(j => FileOps.MissingRoot(j.Source)).FirstOrDefault(x => x != null);
+            if (gone != null) { SetStatus($"{gone} isn't connected. Plug it in, then press Preview.", true); return; }
+            if (!HasRoom(jobs.SelectMany(j => j.Moves))) return;
+            RunSortMoves(SortState.Jobs, jobs, false);
+        }
+
+        /// <summary>Checks free space before copying to another drive. If short, nothing moves and the message says how much.</summary>
+        bool HasRoom(IEnumerable<PlannedMove> moves)
+        {
+            var sf = Planner.SpaceShortfall(moves);
+            if (sf == null) return true;
+            SetStatus($"Not enough room on {sf.Where}. The files need {Fmt.Size(sf.Needed)} and {Fmt.Size(sf.Free)} is free. Nothing was moved.", true);
+            return false;
+        }
+
+        /// <summary>Moves the files of each job in turn. again: only what was skipped or not started last time.</summary>
+        void RunSortMoves(List<SortJob> all, List<SortJob> jobs, bool again)
+        {
+            Func<SortJob, List<PlannedMove>> pick = j => again ? j.Outcome.Retry.Concat(j.Outcome.Remaining).ToList() : j.Moves;
+            int total = jobs.Sum(j => pick(j).Count);
+            string output = SortOutput;
+            moving = true;
+            SortState = new SortState { Kind = SortKind.Working, Jobs = all };
             SortStatus = new StatusLine("Moving…");
-            Run(r => Planner.Perform(plan.Moves, plan.Folder, (done, _) => r.Send($"Moving… {done} of {total}")), outcome =>
+            Notify();
+            Run(r =>
             {
-                foreach (var m in outcome.Moved) Thumbs.Alias(m.Plan.From, m.Now);
-                SortState = new SortState { Kind = SortKind.Done, Folder = plan.Folder, Outcome = outcome };
-                var text = $"Done. {outcome.Moved.Count} moved.";
-                if (outcome.Failed.Count > 0) text += $" {outcome.Failed.Count} couldn't be moved and stayed where they were.";
-                SortStatus = new StatusLine(text + " Nothing was deleted.");
+                int before = 0;
+                bool stop = false;
+                foreach (var j in jobs)
+                {
+                    var moves = pick(j);
+                    if (moves.Count == 0) continue;
+                    if (stop)
+                    {
+                        // an earlier folder was cut short by a missing drive: leave the rest for Continue
+                        if (!again) j.Outcome = new MoveOutcome { Remaining = moves.ToList() };
+                        continue;
+                    }
+                    int offset = before;
+                    string name = Fmt.Name(j.Source);
+                    var o = Planner.Perform(moves, j.Source, (done, _) => r.Send($"{(jobs.Count > 1 ? name + ": " : "")}moving {offset + done} of {total}", (offset + done) / (double)total),
+                        true, output ?? null);
+                    if (again && j.Outcome != null) j.Outcome.Absorb(o); else j.Outcome = o;
+                    before += moves.Count;
+                    if (o.Interrupted) stop = true;
+                }
+                return jobs;
+            }, _ =>
+            {
+                moving = false;
+                foreach (var j in jobs) if (j.Outcome != null) foreach (var m in j.Outcome.Moved) Thumbs.Alias(m.Plan.From, m.Now);
+                SortState = new SortState { Kind = SortKind.Done, Jobs = all };
+                SortStatus = new StatusLine("");
             });
+        }
+
+        public bool SortHasPending => SortState.Kind == SortKind.Done && SortState.Jobs.Any(j => j.Outcome != null && j.Outcome.HasPending);
+
+        /// <summary>"Try again" for files that were skipped, and "Continue" after a run was cut short.</summary>
+        public void ContinueSort()
+        {
+            if (Busy || !SortHasPending) return;
+            var jobs = SortState.Jobs.Where(j => j.Outcome != null && j.Outcome.HasPending).ToList();
+            var gone = jobs.Where(j => j.Outcome.Interrupted).Select(j => FileOps.MissingRoot(j.Source) ?? FileOps.MissingRoot(j.Root)).FirstOrDefault(x => x != null);
+            if (gone != null) { SetStatus($"Connect {gone} first, then press Continue. Nothing was changed.", true); return; }
+            if (!HasRoom(jobs.SelectMany(j => j.Outcome.Retry.Concat(j.Outcome.Remaining)))) return;
+            RunSortMoves(SortState.Jobs, jobs, true);
         }
 
         public void UndoSort()
         {
             if (Busy) return;
-            if (SortState.Kind == SortKind.Queue) { UndoQueue(); return; }
-            if (Folder == null) { SetStatus("Choose the folder you tidied first.", true); return; }
-            var log = RunLog.Latest(Folder);
-            if (log == null) { SetStatus($"There's nothing to undo in {Fmt.Name(Folder)}."); return; }
+            var logs = new List<string>();
+            if (SortState.Kind == SortKind.Done)
+                logs = SortState.Jobs.Where(j => j.Outcome != null).SelectMany(j => j.Outcome.Logs).Where(FileOps.Exists).ToList();
+            if (logs.Count == 0)
+                logs = SortFolders.Select(RunLog.Latest).Where(l => l != null).ToList();
+            if (logs.Count == 0) { SetStatus("There's nothing to undo here.", true); return; }
+            var missing = logs.SelectMany(RunLog.MissingRoots).FirstOrDefault();
+            if (missing != null) { SetStatus($"Connect {missing} to undo. Nothing was changed.", true); return; }
             SortStatus = new StatusLine("Putting files back…");
-            Run(_ => RunLog.Undo(log), r =>
+            Run(_ =>
             {
-                SortState = new SortState { Kind = SortKind.Message, Title = $"Put back {Fmt.Plural(r.Back, "file")}", Body = UndoDetail(r) };
-                SortStatus = new StatusLine("Undo finished.");
+                var total = new RunLog.UndoResult();
+                foreach (var log in logs)
+                {
+                    var r = RunLog.Undo(log);
+                    total.Back += r.Back; total.Renamed += r.Renamed; total.Missing += r.Missing; total.Failed += r.Failed;
+                }
+                return total;
+            }, r =>
+            {
+                SortState = new SortState { Kind = SortKind.Message, Title = $"Put back {Fmt.Plural(r.Back, "file")}", Body = UndoDetail(r) + " Press Preview to look again." };
+                SortStatus = new StatusLine("");
             });
         }
 
@@ -335,216 +483,71 @@ namespace Tidy.UI
             return parts.Count == 0 ? "Everything is where it was before." : string.Join(" ", parts);
         }
 
-        /// <summary>"Sort Another": back to the start screen, ready for the next folder, no restart needed.</summary>
+        /// <summary>"Sort Another": back to the start screen, ready for the next folders, no restart needed.</summary>
         public void SortAnother()
         {
             if (Busy) return;
-            Queue = new List<QueueItem>();
+            SortFolders = new List<string>();
+            SortOutput = null;
             SortState = SortState.Empty;
-            Folder = null;
-            PathText = "";
             ShowAllDuplicates = false;
-            SortStatus = new StatusLine("Choose a folder above, or drop one on this window. Then press Preview.");
+            sortNote = null;
+            SortStatus = new StatusLine("");
             Notify();
         }
 
-        // MARK: Sort queue
-
-        string QueueReadyText() =>
-            OutputFolder == null
-                ? "Choose an output folder. Each folder in the list gets its own subfolder there. Then press Start sorting."
-                : $"{Fmt.Plural(Queue.Count(q => q.Status != QueueStatus.Done), "folder")} ready" + (IncludeSubfolders ? ", including subfolder contents" : "") + ". Press Start sorting. You can add more folders first.";
-
-        public void AddToQueue(IEnumerable<string> paths)
-        {
-            if (Busy) return;
-            var list = paths.ToList();
-            bool fresh = SortState.Kind != SortKind.Queue || QueueFinished;
-            var existing = fresh ? new List<QueueItem>() : Queue.ToList();
-            if (fresh && SortState.Kind == SortKind.Preview && Folder != null) list.Insert(0, Folder);
-            var messages = new List<string>();
-            foreach (var raw in list)
-            {
-                string url;
-                try { url = Safety.Normalized(raw); } catch { messages.Add($"Can't find a folder at {raw}."); continue; }
-                if (!FileOps.IsFolder(url)) { messages.Add($"Can't find a folder at {url}."); continue; }
-                var reason = Safety.RefusalReason(url);
-                if (reason != null) { messages.Add(reason); continue; }
-                if (existing.Any(q => FileOps.PathComparer.Equals(q.Source, url))) { messages.Add($"{Fmt.Name(url)} is already in the list."); continue; }
-                var other = existing.FirstOrDefault(q => FileOps.IsInside(url, q.Source) || FileOps.IsInside(q.Source, url));
-                if (other != null) { messages.Add($"{Fmt.Name(url)} and {Fmt.Name(other.Source)} are inside one another. Add just the outer one."); continue; }
-                if (OutputFolder != null && (FileOps.PathComparer.Equals(url, OutputFolder) || FileOps.IsInside(url, OutputFolder) || FileOps.IsInside(OutputFolder, url)))
-                { messages.Add($"{Fmt.Name(url)} and the output folder are inside one another."); continue; }
-                existing.Add(new QueueItem { Source = url });
-            }
-            if (existing.Count == 0) { SetStatus(messages.Count > 0 ? messages[0] : "Nothing to add.", true); return; }
-            Queue = existing;
-            SortState = new SortState { Kind = SortKind.Queue };
-            SortStatus = messages.Count > 0 ? new StatusLine(messages[0], true) : new StatusLine(QueueReadyText());
-            Notify();
-        }
-
-        public void RemoveFromQueue(QueueItem item)
-        {
-            if (Busy) return;
-            Queue.Remove(item);
-            if (Queue.Count == 0)
-            {
-                SortState = SortState.Empty;
-                SortStatus = new StatusLine("Choose a folder above, or drop one on this window. Then press Preview.");
-            }
-            else SortStatus = new StatusLine(QueueReadyText());
-            Notify();
-        }
+        // MARK: Output folder
 
         public void ChooseOutput()
         {
             if (Busy) return;
-            var picked = Shell.PickFolders(Owner, "Choose the output folder. Each folder gets its own subfolder in it", "Choose", false, OutputFolder);
+            var picked = Shell.PickFolders(Owner, "Choose the output folder. Each folder gets its own subfolder in it", "Choose", false, SortOutput);
             if (picked.Count == 0) return;
-            string url;
-            try { url = Safety.Normalized(picked[0]); } catch { SetStatus("Can't use that folder.", true); return; }
-            var reason = Safety.RefusalReason(url);
-            if (reason != null) { SetStatus(reason, true); return; }
-            var clash = Queue.FirstOrDefault(q => FileOps.PathComparer.Equals(q.Source, url) || FileOps.IsInside(url, q.Source) || FileOps.IsInside(q.Source, url));
-            if (clash != null) { SetStatus($"The output folder can't be inside {Fmt.Name(clash.Source)}, or contain it. Choose a different folder.", true); return; }
-            OutputFolder = url;
-            SortStatus = new StatusLine(QueueReadyText());
-            Notify();
+            SetSortOutput(picked[0]);
         }
 
-        /// <summary>The heads-up before files cross to another drive. True if the person pressed Continue.</summary>
-        bool ConfirmCopy(string from, string to)
-        {
-            string text = $"{Fmt.Name(to)} is on a different drive from {Fmt.Name(from)}.\n\n" +
-                "Windows can't move files between drives, so Tidy will copy each file there, check that the copy is identical, and only then remove the original. " +
-                "If a copy doesn't match, the original is kept and the copy is removed. Undo copies files back the same way. Big files can take a while.\n\n" +
-                "Press OK to continue.";
-            var r = Owner != null
-                ? MessageBox.Show(Owner, text, "Different drive", MessageBoxButton.OKCancel, MessageBoxImage.Information, MessageBoxResult.Cancel)
-                : MessageBox.Show(text, "Different drive", MessageBoxButton.OKCancel, MessageBoxImage.Information, MessageBoxResult.Cancel);
-            return r == MessageBoxResult.OK;
-        }
-
-        void RefreshQueue(bool force = false)
-        {
-            var now = DateTime.UtcNow;
-            if (!force && (now - lastQueueDraw).TotalMilliseconds < 300) return;
-            lastQueueDraw = now;
-            Application.Current?.Dispatcher.BeginInvoke(new Action(() => { if (SortState.Kind == SortKind.Queue) Notify(true); }));
-        }
-
-        public void StartQueue()
-        {
-            if (!CanStartQueue) return;
-            string output = OutputFolder;
-            if (!FileOps.IsFolder(output)) { SetStatus($"Can't find the output folder {Fmt.Name(output)}. If it's on a drive, plug it in, or choose another.", true); return; }
-            var todo = Queue.Where(q => q.Status != QueueStatus.Done).ToList();
-            bool nested = IncludeSubfolders;
-            var unreadable = todo.FirstOrDefault(q => !CanRead(q.Source));
-            if (unreadable != null) { SetStatus($"Tidy can't open {Fmt.Name(unreadable.Source)}. If it's on a drive, plug it in. " + AccessHelp, true); return; }
-            var crossing = todo.FirstOrDefault(q => !Planner.SameDisk(q.Source, output));
-            if (crossing != null && !ConfirmCopy(crossing.Source, output)) return;
-            var taken = new HashSet<string>();
-            foreach (var q in todo)
-            {
-                q.Dest = Planner.FreeFolderName(output, Planner.SafeFolderName(q.Source), taken);
-                q.Status = QueueStatus.Waiting;
-                q.Text = "Waiting";
-                q.Outcome = null;
-                q.Log = null;
-            }
-            SortStatus = new StatusLine("Sorting…");
-            Run(r =>
-            {
-                foreach (var q in todo)
-                {
-                    q.Status = QueueStatus.Working;
-                    q.Text = "Looking at files…";
-                    RefreshQueue(true);
-                    try
-                    {
-                        r.Send($"{Fmt.Name(q.Source)}: looking at files…");
-                        var plan = Planner.PlanSort(q.Source, null, null, nested, false);
-                        var moves = Planner.Retarget(plan, q.Dest);
-                        int total = moves.Count;
-                        var o = Planner.Perform(moves, q.Source, (done, _) =>
-                        {
-                            q.Text = $"Moving {done} of {total}";
-                            r.Send($"{Fmt.Name(q.Source)}: moving {done} of {total}");
-                            RefreshQueue();
-                        }, true);
-                        q.Outcome = o;
-                        q.Log = o.Logs.FirstOrDefault();
-                        q.Text = total == 0 ? "Already tidy" : $"Done, {o.Moved.Count} moved" + (o.Failed.Count > 0 ? $", {o.Failed.Count} stayed put" : "");
-                        q.Status = QueueStatus.Done;
-                    }
-                    catch (Exception e)
-                    {
-                        App.Log("queue item failed: " + e);
-                        q.Status = QueueStatus.Failed;
-                        q.Text = "Couldn't sort: " + e.Message;
-                    }
-                    RefreshQueue(true);
-                }
-                return todo.Count;
-            }, n =>
-            {
-                foreach (var q in todo.Where(x => x.Outcome != null))
-                    foreach (var m in q.Outcome.Moved) Thumbs.Alias(m.Plan.From, m.Now);
-                int moved = todo.Sum(q => q.Outcome?.Moved.Count ?? 0);
-                int failed = todo.Count(q => q.Status == QueueStatus.Failed);
-                var text = $"Done. {moved} moved from {Fmt.Plural(todo.Count, "folder")}.";
-                if (failed > 0) text += $" {Fmt.Plural(failed, "folder")} couldn't be sorted.";
-                SortStatus = new StatusLine(text + (crossing != null ? " Files on another drive were copied, checked, then removed from the original spot." : " Nothing was deleted."), failed > 0);
-            });
-        }
-
-        public void UndoQueue()
+        public void SetSortOutput(string raw)
         {
             if (Busy) return;
-            var items = Queue.Where(q => q.Log != null && FileOps.Exists(q.Log)).ToList();
-            if (items.Count == 0) { SetStatus("There's nothing to undo here."); return; }
-            SortStatus = new StatusLine("Putting files back…");
-            Run(_ =>
-            {
-                var total = new RunLog.UndoResult();
-                foreach (var q in items)
-                {
-                    var folders = q.Outcome.Moved.Select(m => System.IO.Path.GetDirectoryName(m.Now)).Distinct().ToList();
-                    var r = RunLog.Undo(q.Log);
-                    total.Back += r.Back; total.Renamed += r.Renamed; total.Missing += r.Missing; total.Failed += r.Failed;
-                    foreach (var f in folders) FileOps.RemoveIfEmpty(f);   // only removes folders that are empty
-                    if (q.Dest != null) FileOps.RemoveIfEmpty(q.Dest);
-                }
-                return total;
-            }, r =>
-            {
-                foreach (var q in items) { q.Log = null; q.Outcome = null; q.Status = QueueStatus.Waiting; q.Text = "Put back"; }
-                SortStatus = new StatusLine($"Put back {Fmt.Plural(r.Back, "file")}. " + UndoDetail(r));
-            });
+            if (raw == null) { SortOutput = null; AfterOutputChange(); return; }
+            string url;
+            try { url = Safety.Normalized(raw); } catch { SetStatus("Can't use that folder.", true); return; }
+            var reason = Safety.RefusalReason(url);
+            if (reason != null) { SetStatus(reason, true); return; }
+            var clash = SortFolders.FirstOrDefault(f => FileOps.PathComparer.Equals(f, url) || FileOps.IsInside(url, f) || FileOps.IsInside(f, url));
+            if (clash != null) { SetStatus($"The output folder can't be inside {Fmt.Name(clash)}, or contain it. Choose a different folder.", true); return; }
+            SortOutput = url;
+            AfterOutputChange();
+        }
+
+        void AfterOutputChange()
+        {
+            SortStatus = new StatusLine("");
+            if (SortState.Kind == SortKind.Preview && SortFolders.Count > 0) Preview(); else Notify();
         }
 
         /// <summary>
         /// The "Compare in Check Duplicates" button: opens Check Duplicates with only this folder in the
         /// list and each duplicate Sort Folder found shown beside its original.
         /// </summary>
-        public void CompareSortDuplicates()
+        public void CompareSortDuplicates(SortJob job = null)
         {
             if (Busy) return;
+            if (job == null) job = SortState.Jobs.FirstOrDefault(j => j.Moves.Any(m => m.CopyOf != null));
+            if (job == null) return;
             string folder;
             var pairs = new List<(string copy, string original)>();
             if (SortState.Kind == SortKind.Preview)
             {
-                folder = SortState.Plan.Folder;
-                foreach (var m in SortState.Plan.Moves) if (m.CopyOf != null) pairs.Add((m.From, m.CopyOf));
+                folder = job.Source;
+                foreach (var m in job.Moves) if (m.CopyOf != null) pairs.Add((m.From, m.CopyOf));
             }
-            else if (SortState.Kind == SortKind.Done)
+            else if (SortState.Kind == SortKind.Done && job.Outcome != null)
             {
-                folder = SortState.Folder;
+                folder = job.Root;
                 var now = new Dictionary<string, string>(FileOps.PathComparer);
-                foreach (var m in SortState.Outcome.Moved) now[m.Plan.From] = m.Now;
-                foreach (var m in SortState.Outcome.Moved)
+                foreach (var m in job.Outcome.Moved) now[m.Plan.From] = m.Now;
+                foreach (var m in job.Outcome.Moved)
                     if (m.Plan.CopyOf != null) pairs.Add((m.Now, now.TryGetValue(m.Plan.CopyOf, out var o) ? o : m.Plan.CopyOf));
             }
             else return;
@@ -557,9 +560,7 @@ namespace Tidy.UI
             Run(_ => Planner.CompareFromSort(folder, pairs), plan =>
             {
                 CompareState = new CompareState { Kind = CompareKind.Results, Plan = plan };
-                CompareStatus = new StatusLine(plan.Sets.Count == 0
-                    ? "Those duplicates aren't there any more."
-                    : "Each duplicate is next to its original. Choose which copy to keep, then press Move extras to Duplicates.");
+                CompareStatus = new StatusLine("");
             });
         }
 
@@ -576,25 +577,19 @@ namespace Tidy.UI
                 var reason = Safety.RefusalReason(url);
                 if (reason != null) { messages.Add(reason); continue; }
                 if (CompareFolders.Any(f => FileOps.PathComparer.Equals(f, url))) { messages.Add($"{Fmt.Name(url)} is already in the list."); continue; }
-                var other = CompareFolders.FirstOrDefault(f => FileOps.IsInside(url, f) || FileOps.IsInside(f, url));
-                if (other != null)
+                if (IncludeSubDupes)
                 {
-                    messages.Add($"{Fmt.Name(url)} and {Fmt.Name(other)} are inside one another. Tidy already looks inside subfolders, so add just the outer one.");
-                    continue;
+                    var outer = CompareFolders.FirstOrDefault(f => FileOps.IsInside(url, f));
+                    if (outer != null) { messages.Add($"{Fmt.Name(url)} left out: it's inside {Fmt.Name(outer)}, which already includes its subfolders."); continue; }
+                    foreach (var f in CompareFolders.Where(f => FileOps.IsInside(f, url)).ToList())
+                    { CompareFolders.Remove(f); messages.Add($"{Fmt.Name(f)} left out: it's inside {Fmt.Name(url)}, which already includes its subfolders."); }
                 }
                 CompareFolders.Add(url);
             }
             SaveCompareFolders();
             CompareState = CompareState.Empty;
-            CompareStatus = messages.Count > 0 ? new StatusLine(messages[0], true) : new StatusLine(ReadyText(CompareFolders.Count));
+            CompareStatus = messages.Count > 0 ? new StatusLine(messages[0], true) : new StatusLine("");
             Notify();
-        }
-
-        static string ReadyText(int n)
-        {
-            if (n == 0) return "Add one or more folders, then press Compare.";
-            if (n == 1) return "Press Compare to find copies inside this folder and its subfolders, or add more folders.";
-            return $"{n} folders ready. Press Compare.";
         }
 
         public void ChooseDestination()
@@ -611,7 +606,7 @@ namespace Tidy.UI
             {
                 CompareDestination = null;
                 Settings.Set("compareDestination", null);
-                CompareStatus = new StatusLine("Duplicates will go into a Duplicates folder inside each folder.");
+                CompareStatus = new StatusLine("");
                 Notify();
                 return;
             }
@@ -620,7 +615,7 @@ namespace Tidy.UI
             if (reason != null) { CompareStatus = new StatusLine(reason, true); Notify(); return; }
             CompareDestination = url;
             Settings.Set("compareDestination", url);
-            CompareStatus = new StatusLine($"Duplicates will go into {Fmt.Name(url)}.");
+            CompareStatus = new StatusLine("");
             Notify();
         }
 
@@ -630,7 +625,7 @@ namespace Tidy.UI
             CompareFolders.RemoveAll(f => FileOps.PathComparer.Equals(f, folder));
             SaveCompareFolders();
             CompareState = CompareState.Empty;
-            CompareStatus = new StatusLine("Folder removed from the list.");
+            CompareStatus = new StatusLine("");
             Notify();
         }
 
@@ -640,6 +635,7 @@ namespace Tidy.UI
         {
             if (Busy) return;
             if (CompareFolders.Count == 0) { CompareStatus = new StatusLine("Add a folder to check first.", true); Notify(); return; }
+            bool nested = IncludeSubDupes;
             var missing = CompareFolders.FirstOrDefault(f => !CanRead(f));
             if (missing != null)
             {
@@ -651,12 +647,12 @@ namespace Tidy.UI
             CompareState = new CompareState { Kind = CompareKind.Working };
             CompareStatus = new StatusLine("Looking inside folders…");
             Notify();
-            Run(r => Planner.PlanCompare(folders, r.Send, () => r.IsCancelled), plan =>
+            Run(r => Planner.PlanCompare(folders, t => r.Send(t), () => r.IsCancelled, nested), plan =>
             {
                 CompareState = new CompareState { Kind = CompareKind.Results, Plan = plan };
-                var text = plan.Sets.Count == 0 ? "No duplicates found." : "Choose which copy to keep in each set, then press Move extras to Duplicates.";
-                if (plan.Unreadable > 0) text += $" {Fmt.Plural(plan.Unreadable, "file")} couldn't be read and were left out.";
-                CompareStatus = new StatusLine(text);
+                CompareStatus = plan.Unreadable > 0
+                    ? new StatusLine($"{Fmt.Plural(plan.Unreadable, "file")} couldn't be read and were left out.", true)
+                    : new StatusLine("");
             });
         }
 
@@ -676,51 +672,90 @@ namespace Tidy.UI
             if (!CanMoveExtras) return;
             var plan = CompareState.Plan;
             var destination = CompareDestination;
-            bool crossDrive = false;
-            if (destination != null)
+            if (destination != null && !FileOps.IsFolder(destination))
             {
-                if (!FileOps.IsFolder(destination))
-                {
-                    CompareStatus = new StatusLine($"Can't find the destination folder {Fmt.Name(destination)}. If it's on a drive, plug it in, or choose another.", true);
-                    Notify();
-                    return;
-                }
-                var other = plan.Folders.FirstOrDefault(f => !Planner.SameDisk(f, destination));
-                if (other != null)
-                {
-                    if (!ConfirmCopy(other, destination)) return;
-                    crossDrive = true;
-                }
+                CompareStatus = new StatusLine($"Can't find the destination folder {Fmt.Name(destination)}. If it's on a drive, plug it in, or choose another.", true);
+                Notify();
+                return;
             }
             var byRoot = Planner.CompareMoves(plan, destination);
+            var sf = Planner.SpaceShortfall(byRoot.Values.SelectMany(v => v));
+            if (sf != null)
+            {
+                CompareStatus = new StatusLine($"Not enough room on {sf.Where}. The files need {Fmt.Size(sf.Needed)} and {Fmt.Size(sf.Free)} is free. Nothing was moved.", true);
+                Notify();
+                return;
+            }
+            RunExtras(plan, destination, byRoot, new List<DoneMove>(), new List<string>());
+        }
+
+        /// <summary>Moves the extras folder by folder. A different drive needs no warning: files are copied, checked, then removed.</summary>
+        void RunExtras(ComparePlan plan, string destination, Dictionary<int, List<PlannedMove>> byRoot, List<DoneMove> alreadyMoved, List<string> priorLogs)
+        {
+            int total = byRoot.Values.Sum(v => v.Count);
             CompareStatus = new StatusLine("Moving…");
             Run(r =>
             {
                 var all = new MoveOutcome();
+                var pending = new Dictionary<int, List<PlannedMove>>();
+                int before = 0;
                 foreach (var kv in byRoot.OrderBy(k => k.Key))
                 {
-                    r.Send($"Moving extras in {Fmt.Name(plan.Folders[kv.Key])}…");
-                    var o = Planner.Perform(kv.Value, plan.Folders[kv.Key], null, crossDrive);
+                    if (all.Interrupted) { pending[kv.Key] = kv.Value.ToList(); continue; }
+                    int offset = before;
+                    var o = Planner.Perform(kv.Value, plan.Folders[kv.Key], (done, _) => r.Send($"Moving {offset + done} of {total}", (offset + done) / (double)total), true);
                     all.Moved.AddRange(o.Moved); all.Failed.AddRange(o.Failed); all.Logs.AddRange(o.Logs);
+                    var left = o.Retry.Concat(o.Remaining).ToList();
+                    if (left.Count > 0) pending[kv.Key] = left;
+                    if (o.Interrupted) { all.Interrupted = true; all.Missing = o.Missing; }
+                    before += kv.Value.Count;
                 }
-                return all;
-            }, outcome =>
+                return (all, pending);
+            }, res =>
             {
+                var outcome = res.all;
                 foreach (var m in outcome.Moved) Thumbs.Alias(m.Plan.From, m.Now);
-                Settings.SetList("compareUndoLogs", outcome.Logs);
+                var logs = priorLogs.Concat(outcome.Logs).ToList();
+                Settings.SetList("compareUndoLogs", logs);
                 if (outcome.Moved.Count > 0) sortNeedsRefresh = true;
-                CompareState = new CompareState { Kind = CompareKind.Done, Folders = plan.Folders, Moved = outcome.Moved, Failed = outcome.Failed.Count, Destination = destination };
-                var text = $"Done. {outcome.Moved.Count} moved.";
-                if (outcome.Failed.Count > 0) text += $" {outcome.Failed.Count} couldn't be moved and stayed where they were.";
-                CompareStatus = new StatusLine(text + (crossDrive ? " Files on another drive were copied, checked, then removed from the original spot." : " Nothing was deleted."));
+                var state = new CompareState
+                {
+                    Kind = CompareKind.Done, Plan = plan, Folders = plan.Folders, Moved = alreadyMoved.Concat(outcome.Moved).ToList(),
+                    Destination = destination, Pending = res.pending, Interrupted = outcome.Interrupted, Missing = outcome.Missing,
+                    FailedList = outcome.Failed,
+                };
+                CompareState = state;
+                CompareStatus = new StatusLine("");
             });
+        }
+
+        /// <summary>"Try again" for files that were skipped, and "Continue" after a run was cut short.</summary>
+        public void ContinueExtras()
+        {
+            if (Busy || CompareState.Kind != CompareKind.Done || !CompareState.HasPending) return;
+            var s = CompareState;
+            if (s.Interrupted)
+            {
+                var gone = s.Pending.SelectMany(kv => kv.Value).Select(m => FileOps.MissingRoot(m.From) ?? FileOps.MissingRoot(m.To)).FirstOrDefault(x => x != null);
+                if (gone != null) { CompareStatus = new StatusLine($"Connect {gone} first, then press Continue. Nothing was changed.", true); Notify(); return; }
+            }
+            var sf = Planner.SpaceShortfall(s.Pending.Values.SelectMany(v => v));
+            if (sf != null)
+            {
+                CompareStatus = new StatusLine($"Not enough room on {sf.Where}. The files need {Fmt.Size(sf.Needed)} and {Fmt.Size(sf.Free)} is free.", true);
+                Notify();
+                return;
+            }
+            RunExtras(s.Plan, s.Destination, s.Pending, s.Moved, Settings.GetList("compareUndoLogs"));
         }
 
         public void UndoCompare()
         {
             if (Busy) return;
             var logs = Settings.GetList("compareUndoLogs").Where(FileOps.Exists).ToList();
-            if (logs.Count == 0) { CompareStatus = new StatusLine("There's nothing to undo from Check Duplicates."); Notify(); return; }
+            if (logs.Count == 0) { CompareStatus = new StatusLine("There's nothing to undo from Check Duplicates.", true); Notify(); return; }
+            var missing = logs.SelectMany(RunLog.MissingRoots).FirstOrDefault();
+            if (missing != null) { CompareStatus = new StatusLine($"Connect {missing} to undo. Nothing was changed.", true); Notify(); return; }
             CompareStatus = new StatusLine("Putting files back…");
             Run(_ =>
             {
@@ -736,7 +771,7 @@ namespace Tidy.UI
                 Settings.Set("compareUndoLogs", null);
                 if (r.Back > 0) sortNeedsRefresh = true;
                 CompareState = new CompareState { Kind = CompareKind.Message, Title = $"Put back {Fmt.Plural(r.Back, "file")}", Body = UndoDetail(r) };
-                CompareStatus = new StatusLine("Undo finished.");
+                CompareStatus = new StatusLine("");
             });
         }
 

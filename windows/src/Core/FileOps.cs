@@ -100,21 +100,32 @@ namespace Tidy.Core
         static string CopyVerifyRemove(string src, string dest)
         {
             if (!Exists(src)) throw MoveException.SourceMissing();
+            if (IsCloudOnly(src)) throw new MoveException("It's only in the cloud (not downloaded to this PC yet), so it was skipped.");
             for (int i = 0; i < 1000; i++)
             {
                 string target = FreeName(dest);
+                // The copy is written under a temporary name and only given its real name once it has been
+                // checked, so a copy cut short (drive unplugged, Tidy closed) never looks like a real file.
+                string temp = target + "." + Guid.NewGuid().ToString("N").Substring(0, 8) + ".tidypart";
                 FileStream output;
-                try { output = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None); }
-                catch (IOException) when (Exists(target)) { continue; } // taken just now
+                try { output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None); }
                 catch (UnauthorizedAccessException) { throw new MoveException("Windows didn't allow Tidy to write there."); }
-                bool good = false;
+                catch (IOException) when (Exists(temp)) { continue; }
+                bool good = false, placed = false;
                 try
                 {
                     using (output)
                     using (var input = new FileStream(src, FileMode.Open, FileAccess.Read, FileShare.Read))
                         input.CopyTo(output, 1 << 20);
-                    if (!SameBytes(src, target)) throw new MoveException("The copy didn't match the original, so the original was kept.");
-                    try { File.SetLastWriteTimeUtc(target, File.GetLastWriteTimeUtc(src)); } catch { }
+                    if (!SameBytes(src, temp)) throw new MoveException("The copy didn't match the original, so the original was kept.");
+                    try { File.SetLastWriteTimeUtc(temp, File.GetLastWriteTimeUtc(src)); } catch { }
+                    if (!Native.MoveFileExW(temp, target, 0))
+                    {
+                        int err = Marshal.GetLastWin32Error();
+                        if (err == Native.ERROR_ALREADY_EXISTS || err == Native.ERROR_FILE_EXISTS) continue; // taken just now
+                        throw new MoveException(Native.Win32Message(err));
+                    }
+                    placed = true;
                     try
                     {
                         File.SetAttributes(src, File.GetAttributes(src) & ~FileAttributes.ReadOnly);
@@ -132,10 +143,50 @@ namespace Tidy.Core
                 finally
                 {
                     // only ever removes the copy Tidy itself just made
-                    if (!good) { try { File.Delete(target); } catch { } }
+                    if (!good) { try { File.Delete(placed ? target : temp); } catch { } }
                 }
             }
             throw new MoveException("Couldn't find a free name for it.");
+        }
+
+        /// <summary>True for a file that is only in the cloud (OneDrive and similar), not on this PC.</summary>
+        public static bool IsCloudOnly(string path)
+        {
+            uint a = Native.GetFileAttributesW(path);
+            return a != Native.INVALID_FILE_ATTRIBUTES && (a & Native.CLOUD_ONLY) != 0;
+        }
+
+        /// <summary>The drive (like "E:") a path is on when that drive isn't there right now, otherwise null.</summary>
+        public static string MissingRoot(string path)
+        {
+            try
+            {
+                string root = Path.GetPathRoot(path);
+                if (string.IsNullOrEmpty(root) || root.StartsWith(@"\\")) return null;
+                return Directory.Exists(root) ? null : root.TrimEnd('\\');
+            }
+            catch { return null; }
+        }
+
+        /// <summary>The nearest folder at or above path that exists (a destination folder may not be made yet).</summary>
+        public static string ExistingAncestor(string path)
+        {
+            string p = path;
+            while (!string.IsNullOrEmpty(p) && !IsFolder(p))
+            {
+                string parent = Path.GetDirectoryName(p);
+                if (parent == null || parent == p) return null;
+                p = parent;
+            }
+            return string.IsNullOrEmpty(p) ? null : p;
+        }
+
+        /// <summary>Free bytes on the drive that holds path (or its nearest existing folder). -1 if unknown.</summary>
+        public static long FreeSpace(string path)
+        {
+            string dir = ExistingAncestor(path);
+            if (dir == null) return -1;
+            return Native.GetDiskFreeSpaceExW(dir, out ulong free, out _, out _) ? (long)Math.Min(free, long.MaxValue) : -1;
         }
 
         static bool SameBytes(string a, string b)

@@ -52,6 +52,14 @@ jobs:
           if (Test-Path dist/screenshots/log.txt) { Get-Content dist/screenshots/log.txt }
           Get-ChildItem dist/screenshots
 
+      - name: Check the window behaviour (from the screenshot run)
+        run: |
+          if (-not (Test-Path dist/screenshots/log.txt)) { throw "The window test didn't run" }
+          $log = Get-Content dist/screenshots/log.txt
+          $log | Where-Object { $_ -match "CHECK|CHECKS|failed|crash" }
+          if ($log -match "CHECK FAIL" -or $log -match "screenshots failed" -or $log -match "crash:") { throw "Window checks failed" }
+          if (-not ($log -match "CHECKS: \d+ passed, 0 failed")) { throw "Window checks didn't finish" }
+
       - name: Print screenshots (so Claude can check them)
         continue-on-error: true
         run: |

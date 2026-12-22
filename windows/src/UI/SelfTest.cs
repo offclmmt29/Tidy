@@ -35,6 +35,14 @@ namespace Tidy.UI
             Test("Include Subfolder Contents on: every nested file is sorted flat by type, once, and Undo puts them back", () => SubfoldersOn(work));
             Test("nested files with the same name are numbered, true copies are numbered and flagged", () => SubfoldersClashes(work));
             Test("nested sorting keeps each queued folder separate and looks into a source's own type folders", () => SubfoldersSeparate(work));
+            Test("each folder is sorted inside itself and nothing is mixed between folders", () => InPlaceSeparate(work));
+            Test("with an output folder, Undo also removes the folders Tidy made there", () => OutputUndo(work));
+            Test("Check Duplicates with subfolders off only looks at files directly in each folder", () => CompareFlat(work));
+            Test("a drive that isn't connected stops the run, keeps every original and lists what is left", () => Interrupted(work));
+            Test("a file that is open is skipped and listed, and moves when you try again", () => LockedFile(work));
+            Test("the space check only complains when another drive is too full", () => SpaceCheck(work));
+            Test("folders inside another chosen folder are left out when subfolders are included", DropInnerTest);
+            Test("the undo log knows which drives it needs", () => MissingRootsTest(work));
             Test("undo never replaces a file that took the old spot", () => UndoClash(work));
             Test("unsafe folders are refused", Refusals);
             Test("the undo log reads back exactly what it wrote", JsonRoundTrip);
@@ -279,6 +287,7 @@ namespace Tidy.UI
                 Check(back.Back == 1 && back.Failed == 0, $"undo across drives: back {back.Back}, failed {back.Failed}");
                 Check(File.ReadAllText(Path.Combine(d, "big.mov")) == "video", "undo didn't bring the file back");
                 Check(!File.Exists(Path.Combine(target, "Videos", "big.mov")), "undo left a copy behind");
+                Check(!Directory.GetFiles(target, "*.tidypart", SearchOption.AllDirectories).Any(), "a temporary .tidypart copy was left behind");
                 Report.AppendLine($"      (checked {here} → {other.RootDirectory.FullName})");
             }
             finally { try { Directory.Delete(target, true); } catch { } }
@@ -415,6 +424,124 @@ namespace Tidy.UI
             // sorting inside the folder itself never looks into its own type folders
             var inside = Planner.PlanSort(a, null, null, true, true);
             Check(inside.Moves.All(m => !m.File.RelativePath.StartsWith(@"Images\", StringComparison.OrdinalIgnoreCase)), "type folders are skipped when files are sorted inside the folder");
+        }
+
+
+        static string FreeLetter()
+        {
+            for (char c = 'Q'; c >= 'F'; c--) if (!Directory.Exists(c + @":\")) return c + ":";
+            return null;
+        }
+
+        static void InPlaceSeparate(string work)
+        {
+            var a = Dir(work, @"ipA\Trip");
+            var b = Dir(work, @"ipB\Trip");
+            Put(a, "one.jpg", "1"); Put(a, "a.txt", "a");
+            Put(b, "two.png", "2"); Put(b, "b.mp3", "b");
+            foreach (var f in new[] { a, b })
+            {
+                var plan = Planner.PlanSort(f);
+                var o = Planner.Perform(plan.Moves, f, null, true);
+                Check(o.Failed.Count == 0 && !o.Interrupted, "moves failed");
+            }
+            Check(File.Exists(Path.Combine(a, "Images", "one.jpg")) && File.Exists(Path.Combine(a, "Documents", "a.txt")), "A is sorted inside A");
+            Check(File.Exists(Path.Combine(b, "Images", "two.png")) && File.Exists(Path.Combine(b, "Audio", "b.mp3")), "B is sorted inside B");
+            Check(!File.Exists(Path.Combine(a, "Images", "two.png")) && Directory.GetFiles(a, "*", SearchOption.AllDirectories).Count(x => !Path.GetFileName(x).StartsWith(".tidy-app-")) == 2, "A holds only A's files");
+            Check(Directory.GetFiles(b, "*", SearchOption.AllDirectories).Count(x => !Path.GetFileName(x).StartsWith(".tidy-app-")) == 2, "B holds only B's files");
+        }
+
+        static void OutputUndo(string work)
+        {
+            var a = Dir(work, @"ouA\Photos");
+            var output = Dir(work, "ouOut");
+            Put(a, "one.jpg", "1"); Put(a, "n.txt", "n");
+            string da = Planner.FreeFolderName(output, Planner.SafeFolderName(a), new HashSet<string>());
+            var o = Planner.Perform(Planner.Retarget(Planner.PlanSort(a, null, null, false, false), da), a, null, true, output);
+            Check(o.Failed.Count == 0 && File.Exists(Path.Combine(da, "Images", "one.jpg")), "files went to the output subfolder");
+            Check(RunLog.Undo(o.Logs[0]).Back == 2, "undo put both back");
+            Check(File.Exists(Path.Combine(a, "one.jpg")) && File.Exists(Path.Combine(a, "n.txt")), "files are back");
+            Check(!Directory.Exists(da), "the empty folders Tidy made in the output folder are removed");
+            Check(Directory.Exists(output), "the output folder itself is kept");
+        }
+
+        static void CompareFlat(string work)
+        {
+            var a = Dir(work, "flat");
+            Put(a, "x.txt", "same"); Put(a, "y.txt", "same"); Put(a, @"sub\x.txt", "same");
+            Check(Planner.PlanCompare(new List<string> { a }, null, null, false).Sets.Single().Copies.Count == 2, "off: only the two loose files are compared");
+            Check(Planner.PlanCompare(new List<string> { a }, null, null, true).Sets.Single().Copies.Count == 3, "on: the subfolder file counts too");
+        }
+
+        static void Interrupted(string work)
+        {
+            string gone = FreeLetter();
+            if (gone == null) { Report.AppendLine("      (no free drive letter; skipped)"); return; }
+            var d = Dir(work, "intr");
+            Put(d, "a.txt", "a"); Put(d, "b.txt", "b");
+            var plan = Planner.PlanSort(d);
+            var moves = plan.Moves.Select(m => new PlannedMove(m.File, gone + @"\TidyGone\" + m.Category + @"\" + m.File.Name, m.Category, null)).ToList();
+            var o = Planner.Perform(moves, d, null, true);
+            Check(o.Interrupted && o.Missing == gone, "the missing drive wasn't noticed: " + o.Missing);
+            Check(o.Remaining.Count == 2 && o.Moved.Count == 0 && o.Failed.Count == 0, "the files should all be listed as not moved");
+            Check(File.Exists(Path.Combine(d, "a.txt")) && File.Exists(Path.Combine(d, "b.txt")), "an original was lost");
+        }
+
+        static void LockedFile(string work)
+        {
+            var d = Dir(work, "locked");
+            Put(d, "a.txt", "a"); Put(d, "b.txt", "b");
+            var plan = Planner.PlanSort(d);
+            Check(!FileOps.IsCloudOnly(Path.Combine(d, "a.txt")), "an ordinary file isn't cloud-only");
+            MoveOutcome o;
+            using (new FileStream(Path.Combine(d, "a.txt"), FileMode.Open, FileAccess.Read, FileShare.None))
+                o = Planner.Perform(plan.Moves, d, null, true);
+            Check(o.Moved.Count == 1 && o.Failed.Count == 1 && o.Retry.Count == 1 && !o.Interrupted, $"moved {o.Moved.Count}, failed {o.Failed.Count}, retry {o.Retry.Count}");
+            Check(o.Failed[0].StartsWith("a.txt"), "the reason names the file: " + o.Failed[0]);
+            Check(File.Exists(Path.Combine(d, "a.txt")), "the open file was moved");
+            var again = Planner.Perform(o.Retry, d, null, true);
+            Check(again.Moved.Count == 1 && again.Failed.Count == 0, "try again didn't move it");
+            o.Absorb(again);
+            Check(o.Moved.Count == 2 && !o.HasPending && o.Logs.Count == 2, "results weren't combined");
+            foreach (var log in o.Logs) RunLog.Undo(log);
+            Check(File.Exists(Path.Combine(d, "a.txt")) && File.Exists(Path.Combine(d, "b.txt")), "undo didn't put both back");
+        }
+
+        static void SpaceCheck(string work)
+        {
+            var d = Dir(work, "space");
+            Put(d, "a.txt", "a");
+            var plan = Planner.PlanSort(d);
+            Check(Planner.SpaceShortfall(plan.Moves) == null, "same-drive moves need no space");
+            Check(FileOps.FreeSpace(d) > 0, "free space couldn't be read");
+            string here = Path.GetPathRoot(work);
+            var other = DriveInfo.GetDrives().FirstOrDefault(dr => dr.IsReady && dr.DriveType == DriveType.Fixed &&
+                !string.Equals(dr.RootDirectory.FullName, here, StringComparison.OrdinalIgnoreCase));
+            if (other == null) { Report.AppendLine("      (no second drive on this machine; skipped)"); return; }
+            var huge = new FileItem(Path.Combine(d, "a.txt"), long.MaxValue / 4, DateTime.Now);
+            var big = new List<PlannedMove> { new PlannedMove(huge, Path.Combine(other.RootDirectory.FullName, "TidyNoRoom", "a.txt"), "Others", null) };
+            var sf = Planner.SpaceShortfall(big);
+            Check(sf != null && sf.Needed > sf.Free && sf.Where.Length == 2, "an impossible move wasn't caught");
+            var small = new List<PlannedMove> { new PlannedMove(new FileItem(Path.Combine(d, "a.txt"), 10, DateTime.Now), Path.Combine(other.RootDirectory.FullName, "TidyNoRoom", "a.txt"), "Others", null) };
+            Check(Planner.SpaceShortfall(small) == null, "a tiny move was refused");
+        }
+
+        static void DropInnerTest()
+        {
+            var kept = Planner.DropInner(new[] { @"C:\a", @"C:\a\b", @"C:\c", @"C:\ab" }, out var left);
+            Check(kept.SequenceEqual(new[] { @"C:\a", @"C:\c", @"C:\ab" }) && left.SequenceEqual(new[] { @"C:\a\b" }), "kept: " + string.Join(", ", kept));
+        }
+
+        static void MissingRootsTest(string work)
+        {
+            string gone = FreeLetter();
+            if (gone == null) { Report.AppendLine("      (no free drive letter; skipped)"); return; }
+            var d = Dir(work, "roots");
+            var log = new RunLog(d);
+            log.Moved(Path.Combine(d, "x.txt"), gone + @"\Y\x.txt");
+            log.Close();
+            var missing = RunLog.MissingRoots(log.Path);
+            Check(missing.Count == 1 && missing[0] == gone, "missing: " + string.Join(",", missing));
         }
 
         static void UndoClash(string work)

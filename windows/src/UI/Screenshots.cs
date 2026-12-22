@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using Tidy.Core;
 
 namespace Tidy.UI
 {
@@ -29,7 +30,7 @@ namespace Tidy.UI
                 await Pause(1);
                 Snap(window, outDir, "1-empty");
 
-                model.UseFolder(Path.Combine(demo, "Downloads"));
+                model.AddSortFolders(new[] { Path.Combine(demo, "Downloads") });
                 await Idle(model);
                 Snap(window, outDir, "2-sort-preview");
 
@@ -97,10 +98,12 @@ namespace Tidy.UI
                 Snap(window, outDir, "8-compare-one-folder");
 
                 model.Tab = Tab.Sort;
-                model.UseFolder(@"C:\Windows");
+                model.AddSortFolders(new[] { @"C:\Windows" });
                 await Idle(model);
                 Snap(window, outDir, "9-refuses-windows-folder");
 
+                await NewChecks(model, window, outDir, demo);
+                App.Log($"CHECKS: {checksPassed} passed, {checksFailed} failed");
                 App.Log("screenshots finished");
             }
             catch (Exception e)
@@ -108,6 +111,107 @@ namespace Tidy.UI
                 App.Log("screenshots failed: " + e);
             }
             window.Close();
+        }
+
+        static int checksPassed, checksFailed;
+
+        static void Expect(bool ok, string what)
+        {
+            if (ok) checksPassed++; else checksFailed++;
+            App.Log((ok ? "CHECK ok: " : "CHECK FAIL: ") + what);
+        }
+
+        static string[] Files(string folder) => Directory.Exists(folder)
+            ? Directory.GetFiles(folder, "*", SearchOption.AllDirectories).Where(f => !Path.GetFileName(f).StartsWith(".tidy-app-")).Select(f => FileOps.Relative(f, folder)).OrderBy(x => x).ToArray()
+            : new string[0];
+
+        /// <summary>Walks the new Sort and Check Duplicates behaviour through the real window model and checks the results.</summary>
+        static async Task NewChecks(AppModel model, MainWindow window, string outDir, string demo)
+        {
+            model.Tab = Tab.Sort;
+            await Idle(model);
+            model.SortAnother();
+            await Idle(model);
+            Expect(model.SortFolders.Count == 0 && model.SortState.Kind == SortKind.Empty && model.SortOutput == null, "Sort Another returns to the start screen");
+            Snap(window, outDir, "10-sort-another");
+
+            string m1 = Path.Combine(demo, "Multi1"), m2 = Path.Combine(demo, "Multi2"), output = Path.Combine(demo, "Sorted output");
+            Directory.CreateDirectory(output);
+            Write(Noise(300, 21), m1, "pic.jpg"); Write(Noise(400, 22), m1, "doc.pdf"); Write(Noise(500, 23), m1, @"Trip\deep.jpg");
+            Write(Noise(300, 31), m2, "pic.jpg"); Write(Noise(600, 32), m2, "song.mp3"); Write(Noise(700, 33), m2, @"x\y\sheet.xlsx");
+            var before1 = Files(m1); var before2 = Files(m2);
+
+            model.AddSortFolders(new[] { m1, m2 });
+            await Idle(model);
+            Expect(model.SortFolders.Count == 2 && model.SortState.Kind == SortKind.Preview && model.SortState.Jobs.Count == 2, "two folders listed as two pills with a preview each");
+            Expect(model.SortState.Jobs[0].Moves.Count == 2 && model.SortState.Jobs[1].Moves.Count == 2, "subfolders off: only loose files are planned");
+            Expect(model.SortState.Jobs.All(j => FileOps.PathComparer.Equals(j.Root, j.Source)), "default: each folder is sorted inside itself");
+            Snap(window, outDir, "11-two-folders");
+
+            model.SetIncludeSubfolders(true);
+            await Idle(model);
+            Expect(model.IncludeSubSort && model.SortState.Kind == SortKind.Preview && model.SortState.Jobs.All(j => j.Moves.Count == 3), "subfolders on: the preview refreshes and includes nested files");
+            Expect(model.SortState.Jobs.SelectMany(j => j.Moves).All(mv => mv.To.StartsWith(mv.File.Path.StartsWith(m1) ? m1 : m2, StringComparison.OrdinalIgnoreCase)), "folders stay separate");
+            Expect(!model.IncludeSubDupes == false, "the Check Duplicates subfolder setting is separate and still on");
+            Snap(window, outDir, "12-subfolders-on");
+            model.SetIncludeSubfolders(false);
+            await Idle(model);
+            Expect(!model.IncludeSubSort && model.SortState.Jobs.All(j => j.Moves.Count == 2), "subfolders off again: back to loose files");
+
+            model.SetSortOutput(output);
+            await Idle(model);
+            Expect(model.SortState.Jobs.All(j => j.Root.StartsWith(output, StringComparison.OrdinalIgnoreCase) && !FileOps.PathComparer.Equals(j.Root, j.Source)), "output folder: each folder gets its own subfolder");
+            Snap(window, outDir, "13-output-folder");
+
+            model.MoveFiles();
+            await Idle(model);
+            Expect(model.SortState.Kind == SortKind.Done && model.SortState.Jobs.Sum(j => j.Outcome?.Moved.Count ?? 0) == 4, "move finished: 4 files moved");
+            var j1 = model.SortState.Jobs[0]; var j2 = model.SortState.Jobs[1];
+            Expect(File.Exists(Path.Combine(j1.Root, "Images", "pic.jpg")) && File.Exists(Path.Combine(j2.Root, "Images", "pic.jpg")) && !FileOps.PathComparer.Equals(j1.Root, j2.Root), "each source's files are in its own subfolder");
+            Expect(File.Exists(Path.Combine(m1, "Trip", "deep.jpg")) && File.Exists(Path.Combine(m2, "x", "y", "sheet.xlsx")), "subfolder files were left alone");
+            Snap(window, outDir, "14-multi-done");
+
+            model.UndoSort();
+            await Idle(model);
+            Expect(Files(m1).SequenceEqual(before1) && Files(m2).SequenceEqual(before2), "Undo put every file back");
+            Expect(Directory.GetDirectories(output).Length == 0, "Undo removed the folders it made in the output folder");
+
+            model.SortAnother();
+            model.AddSortFolders(new[] { m1, m2 });
+            await Idle(model);
+            model.RemoveSortFolder(m1);
+            await Idle(model);
+            Expect(model.SortFolders.Count == 1 && model.SortState.Jobs.Count == 1 && model.SortState.Jobs[0].Source == m2, "removing a pill takes the folder out");
+            model.MoveFiles();
+            await Idle(model);
+            Expect(File.Exists(Path.Combine(m2, "Images", "pic.jpg")) && File.Exists(Path.Combine(m1, "pic.jpg")), "in place: category folders are inside their own source only");
+            Snap(window, outDir, "15-in-place-done");
+            model.SortAnother();
+            await Idle(model);
+            Expect(model.SortState.Kind == SortKind.Empty && model.SortFolders.Count == 0, "Sort Another works after a finished sort");
+            model.AddSortFolders(new[] { m1 });
+            await Idle(model);
+            Expect(model.SortState.Kind == SortKind.Preview && model.SortState.Jobs.Count == 1, "a new folder can be added after Sort Another");
+            model.SortAnother();
+
+            // Check Duplicates: its own subfolder setting, on to begin with
+            model.Tab = Tab.Dupes;
+            model.CompareFolders.Clear();
+            string d1 = Path.Combine(demo, "Dup1");
+            Write(Noise(900, 41), d1, "a.bin"); Write(Noise(900, 41), d1, "b.bin"); Write(Noise(900, 41), d1, @"sub\c.bin");
+            model.AddCompareFolders(new[] { d1 });
+            Expect(model.IncludeSubDupes, "Check Duplicates starts with subfolders on");
+            model.Compare();
+            await Idle(model);
+            Expect(model.CompareState.Kind == CompareKind.Results && model.CompareState.Plan.Sets.Single().Copies.Count == 3, "subfolders on: three copies found");
+            Snap(window, outDir, "16-compare-subfolders-on");
+            model.SetIncludeSubfolders(false);
+            await Idle(model);
+            Expect(!model.IncludeSubDupes && model.IncludeSubSort == false && model.CompareState.Kind == CompareKind.Results && model.CompareState.Plan.Sets.Single().Copies.Count == 2, "subfolders off: results refresh to the two loose copies");
+            Snap(window, outDir, "17-compare-subfolders-off");
+            model.SetIncludeSubfolders(true);
+            await Idle(model);
+            model.Tab = Tab.Sort;
         }
 
         static Task Pause(double seconds) => Task.Delay(TimeSpan.FromSeconds(seconds));

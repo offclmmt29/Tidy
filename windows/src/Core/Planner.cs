@@ -65,6 +65,33 @@ namespace Tidy.Core
         public List<DoneMove> Moved = new List<DoneMove>();
         public List<string> Failed = new List<string>();
         public List<string> Logs = new List<string>();
+        /// <summary>Files that couldn't be moved this time (open in another app, only in the cloud...). Try again can retry them.</summary>
+        public List<PlannedMove> Retry = new List<PlannedMove>();
+        /// <summary>Files not started because the run was cut short. Continue moves them.</summary>
+        public List<PlannedMove> Remaining = new List<PlannedMove>();
+        /// <summary>True when a drive went away part-way: the run stopped, nothing half-done was kept.</summary>
+        public bool Interrupted;
+        /// <summary>The drive that was missing, like "E:".</summary>
+        public string Missing;
+        public bool HasPending => Retry.Count > 0 || Remaining.Count > 0;
+
+        /// <summary>Add the result of a second go (Try again / Continue) to this one.</summary>
+        public void Absorb(MoveOutcome next)
+        {
+            Moved.AddRange(next.Moved);
+            Logs.AddRange(next.Logs);
+            Failed = next.Failed;
+            Retry = next.Retry;
+            Remaining = next.Remaining;
+            Interrupted = next.Interrupted;
+            Missing = next.Missing;
+        }
+    }
+
+    public sealed class Shortfall
+    {
+        public long Needed, Free;
+        public string Where;
     }
 
     public static class Planner
@@ -141,7 +168,7 @@ namespace Tidy.Core
         }
 
         /// <summary>Look through one or more folders (and their subfolders) for files that are exactly the same.</summary>
-        public static ComparePlan PlanCompare(List<string> folders, Action<string> status = null, Func<bool> cancelled = null)
+        public static ComparePlan PlanCompare(List<string> folders, Action<string> status = null, Func<bool> cancelled = null, bool includeSubfolders = true)
         {
             var all = new List<FileItem>();
             var perFolder = new List<int>();
@@ -150,8 +177,9 @@ namespace Tidy.Core
                 string folder = folders[i];
                 string name = FileOps.NameOf(folder);
                 status?.Invoke($"Looking inside {name}…");
-                var files = Scanner.AllFiles(folder, i, Path.Combine(folder, DuplicatesFolder),
-                    n => status?.Invoke($"Looking inside {name}… {n} files"), cancelled);
+                var files = includeSubfolders
+                    ? Scanner.AllFiles(folder, i, Path.Combine(folder, DuplicatesFolder), n => status?.Invoke($"Looking inside {name}… {n} files"), cancelled)
+                    : Scanner.LooseFiles(folder, i);
                 perFolder.Add(files.Count);
                 all.AddRange(files);
             }
@@ -277,16 +305,27 @@ namespace Tidy.Core
             return candidate;
         }
 
-        /// <summary>Do the moves, writing each one to a log in root the moment it happens.</summary>
-        public static MoveOutcome Perform(List<PlannedMove> moves, string root, Action<int, int> progress = null, bool allowCopy = false)
+        /// <summary>
+        /// Do the moves, writing each one to a log in root the moment it happens. foldersRoot is where new
+        /// folders may be made and tracked for Undo (root itself when null). A file that can't be moved is
+        /// left alone and listed in Retry. If a drive disappears the run stops and the rest are listed in Remaining.
+        /// </summary>
+        public static MoveOutcome Perform(List<PlannedMove> moves, string root, Action<int, int> progress = null, bool allowCopy = false, string foldersRoot = null)
         {
             var outcome = new MoveOutcome();
             if (moves.Count == 0) return outcome;
+            string gone = FileOps.MissingRoot(root) ?? FileOps.MissingRoot(moves[0].To);
+            if (gone != null)
+            {
+                outcome.Interrupted = true; outcome.Missing = gone; outcome.Remaining = moves.ToList();
+                return outcome;
+            }
             RunLog log;
             try { log = new RunLog(root); }
             catch
             {
                 outcome.Failed = moves.Select(m => $"{m.File.Name}: couldn't start the undo log, so nothing was moved.").ToList();
+                outcome.Retry = moves.ToList();
                 return outcome;
             }
             try
@@ -297,14 +336,23 @@ namespace Tidy.Core
                     var move = moves[i];
                     try
                     {
-                        FileOps.MakeFolders(move.To, root, log.Made);
+                        FileOps.MakeFolders(move.To, foldersRoot ?? root, log.Made);
                         string final = FileOps.MoveOrCopy(move.From, move.To, allowCopy);
                         log.Moved(move.From, final);
                         outcome.Moved.Add(new DoneMove { Plan = move, Now = final });
                     }
                     catch (Exception e)
                     {
+                        string missing = FileOps.MissingRoot(move.From) ?? FileOps.MissingRoot(move.To);
+                        if (missing != null)
+                        {
+                            // a drive went away: stop here. The original of this file was never removed.
+                            outcome.Interrupted = true; outcome.Missing = missing;
+                            outcome.Remaining = moves.Skip(i).ToList();
+                            break;
+                        }
                         outcome.Failed.Add($"{move.File.Name}: {e.Message}");
+                        outcome.Retry.Add(move);
                     }
                     progress?.Invoke(i + 1, moves.Count);
                 }
@@ -318,6 +366,43 @@ namespace Tidy.Core
                 outcome.Logs.Clear();
             }
             return outcome;
+        }
+
+        /// <summary>
+        /// Before moving: if files have to be copied to another drive and it doesn't have room for them
+        /// all, says how much is needed and how much is free. Null when everything fits.
+        /// </summary>
+        public static Shortfall SpaceShortfall(IEnumerable<PlannedMove> moves)
+        {
+            var need = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+            var where = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var m in moves)
+            {
+                string anc = FileOps.ExistingAncestor(Path.GetDirectoryName(m.To));
+                if (anc == null || SameDisk(m.From, anc)) continue;
+                string key = VolumeOf(anc) ?? anc;
+                need[key] = (need.TryGetValue(key, out var n) ? n : 0) + m.File.Size;
+                where[key] = anc;
+            }
+            foreach (var kv in need)
+            {
+                long free = FileOps.FreeSpace(where[kv.Key]);
+                if (free >= 0 && free < kv.Value)
+                    return new Shortfall { Needed = kv.Value, Free = free, Where = (Path.GetPathRoot(where[kv.Key]) ?? where[kv.Key]).TrimEnd('\\') };
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// With "Include Subfolder Contents" on, a folder inside another chosen folder is already covered
+        /// by it: returns the folders without those, and says which were left out.
+        /// </summary>
+        public static List<string> DropInner(IEnumerable<string> folders, out List<string> leftOut)
+        {
+            var all = folders.ToList();
+            var left = all.Where(f => all.Any(o => FileOps.IsInside(f, o))).ToList();
+            leftOut = left;
+            return all.Where(f => !left.Contains(f)).ToList();
         }
     }
 }
