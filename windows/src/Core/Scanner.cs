@@ -35,7 +35,7 @@ namespace Tidy.Core
         const FileAttributes Unwanted = FileAttributes.Hidden | FileAttributes.System | FileAttributes.ReparsePoint;
 
         /// <summary>Plain files sitting at the top of folder (not hidden, not links or folders).</summary>
-        public static List<FileItem> LooseFiles(string folder)
+        public static List<FileItem> LooseFiles(string folder, int root = 0)
         {
             var output = new List<FileItem>();
             IEnumerable<FileSystemInfo> entries;
@@ -44,7 +44,7 @@ namespace Tidy.Core
             foreach (var e in entries)
             {
                 if (Safety.IsSkippedName(e.Name)) continue;
-                var item = Item(e, 0, e.Name);
+                var item = Item(e, root, e.Name);
                 if (item != null) output.Add(item);
             }
             output.Sort((a, b) => Native.StrCmpLogicalW(a.Name, b.Name));

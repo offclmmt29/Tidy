@@ -36,6 +36,12 @@ namespace Tidy.Core
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         public static extern bool GetVolumeNameForVolumeMountPointW(string mountPoint, StringBuilder volumeName, int length);
 
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern bool GetDiskFreeSpaceExW(string directory, out ulong freeToCaller, out ulong total, out ulong totalFree);
+
+        /// <summary>Attributes of a file that is only in the cloud (OneDrive and similar) and not on this PC yet.</summary>
+        public const uint CLOUD_ONLY = 0x1000 | 0x40000 | 0x400000;
+
         [DllImport("shlwapi.dll", CharSet = CharSet.Unicode)]
         public static extern int StrCmpLogicalW(string a, string b);
 

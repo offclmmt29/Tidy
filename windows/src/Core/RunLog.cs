@@ -75,6 +75,11 @@ namespace Tidy.Core
             catch { return null; }
         }
 
+        /// <summary>Drives (like "E:") that this log's files are on, or came from, that aren't connected right now.</summary>
+        public static List<string> MissingRoots(string log) =>
+            Rows(log).SelectMany(r => new[] { r.TryGetValue("from", out var f) ? f : null, r.TryGetValue("to", out var t) ? t : null })
+                .Where(p => p != null).Select(FileOps.MissingRoot).Where(r => r != null).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+
         public static int MoveCount(string log) => Rows(log).Count(r => r.ContainsKey("from"));
 
         public sealed class UndoResult

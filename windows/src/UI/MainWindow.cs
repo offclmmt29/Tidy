@@ -15,15 +15,13 @@ namespace Tidy.UI
     public sealed class MainWindow : Window
     {
         readonly AppModel model = AppModel.Shared;
-        readonly Border header = new Border();
         readonly Border tabs = new Border();
-        readonly Border dupesBar = new Border();
+        readonly Border pillsBar = new Border();
+        readonly Border noticeBar = new Border();
         readonly Border bottom = new Border();
         readonly ListBox page = new ListBox();
         readonly Grid dropOverlay = new Grid();
         readonly TextBlock workingLabel;
-        readonly TextBox pathBox;
-        readonly Grid sortHeader;
         double lastWidth;
         object lastPageKey;
         readonly DispatcherTimer resizeTimer;
@@ -48,24 +46,15 @@ namespace Tidy.UI
 
             workingLabel = Ui.Text("", 13, Theme.Mute);
 
-            pathBox = new TextBox { Tag = "Choose a folder, or drop one here", Text = model.PathText, VerticalContentAlignment = VerticalAlignment.Center };
-            pathBox.TextChanged += (s, e) => model.PathText = pathBox.Text;
-            pathBox.KeyDown += (s, e) => { if (e.Key == Key.Enter) { model.UsePathText(); e.Handled = true; } };
-            sortHeader = new Grid();
-            sortHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            sortHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            sortHeader.Children.Add(pathBox);
-
             var root = new Grid();
             foreach (var h in new[] { GridLength.Auto, GridLength.Auto, GridLength.Auto, new GridLength(1), new GridLength(1, GridUnitType.Star), new GridLength(1), GridLength.Auto })
                 root.RowDefinitions.Add(new RowDefinition { Height = h });
-            header.Background = Theme.Brush(Theme.Bar);
-            header.Padding = new Thickness(16, 10, 16, 10);
-            header.MinHeight = 56;
             tabs.Background = Theme.Brush(Theme.Bar);
-            tabs.Padding = new Thickness(16, 8, 16, 8);
-            dupesBar.Background = Theme.Brush(Theme.Bar);
-            dupesBar.Padding = new Thickness(16, 4, 16, 12);
+            tabs.Padding = new Thickness(16, 10, 16, 6);
+            pillsBar.Background = Theme.Brush(Theme.Bar);
+            pillsBar.Padding = new Thickness(16, 4, 16, 12);
+            noticeBar.Background = Theme.Brush(Theme.Warn, 0.14);
+            noticeBar.Padding = new Thickness(16, 8, 16, 8);
             bottom.Background = Theme.Brush(Theme.Bar);
             bottom.Padding = new Thickness(16, 10, 16, 10);
             page.Style = (Style)Application.Current.Resources["BlockList"];
@@ -74,9 +63,9 @@ namespace Tidy.UI
             resizeTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(120) };
             resizeTimer.Tick += (s, e) => { resizeTimer.Stop(); if (Math.Abs(ContentWidth - lastWidth) > 0.5) RenderPage(true); };
 
-            Add(root, header, 0);
-            Add(root, tabs, 1);
-            Add(root, dupesBar, 2);
+            Add(root, tabs, 0);
+            Add(root, pillsBar, 1);
+            Add(root, noticeBar, 2);
             Add(root, new Rectangle { Fill = Theme.Brush(Theme.Line) }, 3);
             Add(root, page, 4);
             Add(root, new Rectangle { Fill = Theme.Brush(Theme.Line) }, 5);
@@ -106,7 +95,7 @@ namespace Tidy.UI
                 e.Effects = ok ? DragDropEffects.Link : DragDropEffects.None;
                 if (ok && !model.Busy)
                 {
-                    dropText.Text = model.Tab == Tab.Sort ? "Drop a folder (or several)" : "Drop folders to check";
+                    dropText.Text = model.Tab == Tab.Sort ? "Drop folders to sort" : "Drop folders to check";
                     dropOverlay.Visibility = Visibility.Visible;
                 }
                 e.Handled = true;
@@ -139,8 +128,9 @@ namespace Tidy.UI
 
         public void Render(bool content)
         {
-            RenderHeader();
             RenderTabs();
+            RenderPills();
+            RenderNotice();
             RenderBottom();
             workingLabel.Text = model.Status.Text;
             if (content) RenderPage(false);
@@ -169,102 +159,197 @@ namespace Tidy.UI
             return page.Template?.FindName("sv", page) as ScrollViewer;
         }
 
-        Grid sortRoot;
-        Button chooseButton;
+        const double RowHeight = 34;
 
-        static Grid HeaderGrid()
+        void RenderNotice()
         {
+            bool show = !model.Busy && model.Status.IsError && !string.IsNullOrEmpty(model.Status.Text);
+            noticeBar.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+            if (!show) { noticeBar.Child = null; return; }
+            var icon = Ui.Icon("\uE7BA", 14, Theme.Warn);
+            var text = Ui.Text(model.Status.Text, 13, Theme.Ink, wrap: true, maxLines: 4);
+            text.Margin = new Thickness(10, 0, 0, 0);
             var g = new Grid();
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            var title = Ui.Text("Tidy", 16, Theme.Ink, FontWeights.Bold);
-            title.VerticalAlignment = VerticalAlignment.Center;
-            title.Margin = new Thickness(0, 0, 10, 0);
-            g.Children.Add(title);
-            return g;
+            g.Children.Add(icon);
+            Grid.SetColumn(text, 1);
+            g.Children.Add(text);
+            noticeBar.Child = g;
         }
 
-        void RenderHeader()
+        /// <summary>Lays out the folder pills in one line. Pills that don't fit are hidden behind a "+N more" button.</summary>
+        sealed class PillPanel : Panel
         {
-            if (model.Tab == Tab.Sort)
+            public int Fit;
+            public Action<int> SetHidden;
+            const double Gap = 8;
+
+            public PillPanel() { ClipToBounds = true; }
+
+            protected override Size MeasureOverride(Size avail)
             {
-                if (sortRoot == null)
+                int n = Children.Count - 1;
+                var more = Children[n];
+                var inf = new Size(double.PositiveInfinity, RowHeight);
+                var w = new double[n];
+                double total = 0;
+                for (int i = 0; i < n; i++) { Children[i].Measure(inf); w[i] = Children[i].DesiredSize.Width + Gap; total += w[i]; }
+                SetHidden?.Invoke(0);
+                more.Measure(inf);
+                if (total <= avail.Width || n == 0) { Fit = n; return new Size(double.IsInfinity(avail.Width) ? total : Math.Min(total, avail.Width), RowHeight); }
+                int fit = n;
+                double used = 0;
+                while (true)
                 {
-                    sortRoot = HeaderGrid();
-                    chooseButton = Ui.Button("Choose…", () => model.Choose());
-                    chooseButton.Margin = new Thickness(10, 0, 0, 0);
-                    chooseButton.Padding = new Thickness(16, 7, 16, 7);
-                    Grid.SetColumn(chooseButton, 1);
-                    sortHeader.Children.Add(chooseButton);
-                    sortHeader.VerticalAlignment = VerticalAlignment.Center;
-                    Grid.SetColumn(sortHeader, 1);
-                    sortRoot.Children.Add(sortHeader);
+                    fit--;
+                    SetHidden?.Invoke(n - fit);
+                    more.Measure(inf);
+                    used = w.Take(fit).Sum() + more.DesiredSize.Width;
+                    if (used <= avail.Width || fit == 0) break;
                 }
-                if (pathBox.Text != model.PathText) pathBox.Text = model.PathText;
-                pathBox.IsEnabled = !model.Busy;
-                chooseButton.IsEnabled = !model.Busy;
-                header.MinHeight = 56;
-                header.Padding = new Thickness(16, 10, 16, 10);
-                dupesBar.Visibility = Visibility.Collapsed;
-                if (header.Child != sortRoot) header.Child = sortRoot;
-                return;
+                Fit = fit;
+                return new Size(Math.Min(used, avail.Width), RowHeight);
             }
-            dupesBar.Visibility = Visibility.Visible;
-            // Check Duplicates: row 1 is the title, row 2 the tabs (below), rows 3 and 4 are in dupesBar
-            header.MinHeight = 0;
-            header.Padding = new Thickness(16, 10, 16, 6);
-            var title = Ui.Text("Tidy", 16, Theme.Ink, FontWeights.Bold);
-            title.VerticalAlignment = VerticalAlignment.Center;
-            header.Child = title;
-            RenderDupesBar();
+
+            protected override Size ArrangeOverride(Size size)
+            {
+                int n = Children.Count - 1;
+                double x = 0;
+                for (int i = 0; i < n; i++)
+                {
+                    var c = Children[i];
+                    double cw = c.DesiredSize.Width;
+                    if (i < Fit) { c.Arrange(new Rect(x, 0, cw, RowHeight)); x += cw + Gap; }
+                    else c.Arrange(new Rect(-10000, 0, cw, RowHeight));
+                }
+                var more = Children[n];
+                if (Fit < n) more.Arrange(new Rect(x, 0, more.DesiredSize.Width, RowHeight));
+                else more.Arrange(new Rect(-10000, 0, more.DesiredSize.Width, RowHeight));
+                return size;
+            }
         }
 
-        const double RowHeight = 34;
-
-        void RenderDupesBar()
+        /// <summary>Row 2: the folder pills on one line, then "+" and the output / destination button with its short name above.</summary>
+        void RenderPills()
         {
-            // row 3: the chosen folders as outline pills, wrapping, with Add folder… at the far right
-            var folders = new Grid();
-            folders.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            folders.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            if (model.CompareFolders.Count == 0)
+            bool sort = model.Tab == Tab.Sort;
+            var folders = sort ? model.SortFolders.ToList() : model.CompareFolders.ToList();
+            Action<string> remove = sort ? (Action<string>)model.RemoveSortFolder : model.RemoveCompareFolder;
+
+            var g = new Grid();
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            FrameworkElement left;
+            if (folders.Count == 0)
             {
-                var t = Ui.Text("No folders yet. Drop folders here or press Add folder…", 13, Theme.Mute);
-                t.VerticalAlignment = VerticalAlignment.Top;
-                t.Margin = new Thickness(0, 7, 0, 0);
-                folders.Children.Add(t);
+                var t = Ui.Text(sort ? "No folders yet. Press + or drop folders here." : "No folders yet. Press + or drop folders here.", 13, Theme.Mute);
+                t.VerticalAlignment = VerticalAlignment.Bottom;
+                t.Margin = new Thickness(0, 0, 0, 8);
+                left = t;
             }
             else
             {
-                var wrap = new WrapPanel { VerticalAlignment = VerticalAlignment.Top };
-                for (int i = 0; i < model.CompareFolders.Count; i++) wrap.Children.Add(FolderChip(model.CompareFolders[i], Theme.FolderColor(i)));
-                folders.Children.Add(wrap);
+                var panel = new PillPanel { VerticalAlignment = VerticalAlignment.Bottom };
+                for (int i = 0; i < folders.Count; i++) panel.Children.Add(FolderChip(folders[i], Theme.FolderColor(i), remove));
+                var moreText = Ui.Text("", 13, Theme.Ink, FontWeights.SemiBold);
+                var more = new Border
+                {
+                    Height = RowHeight, Padding = new Thickness(14, 0, 14, 0), CornerRadius = new CornerRadius(RowHeight / 2),
+                    BorderBrush = Theme.Brush(Theme.Mute, 0.6), BorderThickness = new Thickness(1), Background = Brushes.Transparent,
+                    Child = moreText, Cursor = Cursors.Hand,
+                };
+                moreText.VerticalAlignment = VerticalAlignment.Center;
+                panel.SetHidden = h => moreText.Text = h == 0 ? "+0 more" : $"+{h} more";
+                more.MouseLeftButtonUp += (s, e) =>
+                {
+                    var menu = new ContextMenu();
+                    foreach (var f in folders.Skip(panel.Fit))
+                    {
+                        var path = f;
+                        var mi = new MenuItem { Header = Fmt.Name(f) + "    \u2715", ToolTip = f };
+                        mi.Click += (a, b) => remove(path);
+                        menu.Items.Add(mi);
+                    }
+                    menu.PlacementTarget = more;
+                    menu.IsOpen = true;
+                };
+                panel.Children.Add(more);
+                left = panel;
             }
-            var add = Ui.Button("Add folder…", model.Choose, enabled: !model.Busy);
-            add.Height = RowHeight;
-            add.Padding = new Thickness(16, 0, 16, 0);
-            add.VerticalAlignment = VerticalAlignment.Top;
-            Grid.SetColumn(add, 1);
-            folders.Children.Add(add);
+            g.Children.Add(left);
 
-            var stack = new StackPanel();
-            stack.Children.Add(folders);
-            stack.Children.Add(DestinationBox());
-            dupesBar.Child = stack;
+            var add = Ui.Button("+", model.Choose, enabled: !model.Busy);
+            add.Width = RowHeight; add.Height = RowHeight;
+            add.Padding = new Thickness(0);
+            add.FontSize = 18;
+            add.ToolTip = sort ? "Add folders to sort" : "Add folders to check";
+            add.VerticalAlignment = VerticalAlignment.Bottom;
+            add.Margin = new Thickness(12, 0, 0, 0);
+            Grid.SetColumn(add, 1);
+            g.Children.Add(add);
+
+            string place = sort ? model.SortOutput : model.CompareDestination;
+            var name = Ui.Text(place == null ? (sort ? "In each folder" : "Duplicates folder in each folder") : ShortPlace(place), 12, place == null ? Theme.Mute : Theme.Ink, FontWeights.SemiBold);
+            name.VerticalAlignment = VerticalAlignment.Center;
+            var nameRow = Ui.Row(5, name);
+            if (place != null)
+            {
+                var x = Ui.Icon("\uE711", 8, Theme.Mute);
+                x.HorizontalAlignment = HorizontalAlignment.Center;
+                nameRow.Children.Add(Ui.Plain(new Border { Width = 16, Height = 16, Child = x, Background = Brushes.Transparent },
+                    () => { if (sort) model.SetSortOutput(null); else model.SetDestination(null); }, sort ? "Stop using this output folder" : "Stop using this destination"));
+                nameRow.ToolTip = place;
+            }
+            nameRow.Margin = new Thickness(0, 0, 0, 3);
+            var choose = Ui.Button(sort ? "Output folder…" : "Choose destination…", sort ? (Action)model.ChooseOutput : model.ChooseDestination, enabled: !model.Busy);
+            choose.Height = RowHeight;
+            choose.Padding = new Thickness(16, 0, 16, 0);
+            var right = Ui.Column(0, nameRow, choose);
+            right.HorizontalAlignment = HorizontalAlignment.Right;
+            right.VerticalAlignment = VerticalAlignment.Bottom;
+            right.Margin = new Thickness(12, 0, 0, 0);
+            Grid.SetColumn(right, 2);
+            g.Children.Add(right);
+            pillsBar.Child = g;
         }
 
-        FrameworkElement FolderChip(string folder, Color color)
+        /// <summary>"Archive (E:)": a short name for a folder, with the drive it's on.</summary>
+        static string ShortPlace(string path)
+        {
+            string root = System.IO.Path.GetPathRoot(path) ?? "";
+            string drive = root.TrimEnd('\\');
+            string label = null;
+            try
+            {
+                if (root.Length == 3 && root[1] == ':')
+                {
+                    var di = new System.IO.DriveInfo(root);
+                    if (di.IsReady && !string.IsNullOrWhiteSpace(di.VolumeLabel)) label = di.VolumeLabel;
+                }
+            }
+            catch { }
+            string name = FileOps.NameOf(path);
+            bool isRoot = FileOps.Trim(path).Length <= 3;
+            if (isRoot) name = label ?? "Drive";
+            return drive.StartsWith(@"\\") || drive.Length == 0 ? name : $"{name} ({drive})";
+        }
+
+        FrameworkElement FolderChip(string folder, Color color, Action<string> remove)
         {
             var x = Ui.Icon("\uE711", 9, Theme.Mute);
             x.HorizontalAlignment = HorizontalAlignment.Center;
-            var remove = Ui.Plain(new Border { Width = 20, Height = 20, Child = x, Background = Brushes.Transparent }, () => model.RemoveCompareFolder(folder), $"Remove {Fmt.Name(folder)} from the list");
+            var btn = Ui.Plain(new Border { Width = 20, Height = 20, Child = x, Background = Brushes.Transparent }, () => remove(folder), $"Remove {Fmt.Name(folder)} from the list");
+            btn.IsEnabled = !model.Busy;
             var name = Ui.Text(Fmt.Name(folder), 13, Theme.Ink, FontWeights.SemiBold);
-            name.MaxWidth = 260;
+            name.MaxWidth = 220;
             name.VerticalAlignment = VerticalAlignment.Center;
             var dot = new Ellipse { Width = 9, Height = 9, Fill = Theme.Brush(color), VerticalAlignment = VerticalAlignment.Center };
-            var row = Ui.Row(7, dot, name, remove);
+            var row = Ui.Row(7, dot, name, btn);
             row.VerticalAlignment = VerticalAlignment.Center;
-            var chip = new Border
+            return new Border
             {
                 Child = row,
                 Height = RowHeight,
@@ -273,80 +358,7 @@ namespace Tidy.UI
                 BorderBrush = Theme.Brush(color, 0.6),
                 BorderThickness = new Thickness(1),
                 Background = Brushes.Transparent,
-                Margin = new Thickness(0, 0, 8, 8),
                 ToolTip = folder,
-            };
-            return chip;
-        }
-
-        string destinationShownFor, destinationShown;
-
-        /// <summary>"E: External HDD > Archive": the drive (with its name, if it has one), then each folder.</summary>
-        string DestinationText(string path)
-        {
-            if (path == destinationShownFor) return destinationShown;
-            string root = System.IO.Path.GetPathRoot(path) ?? "";
-            string head = root.TrimEnd('\\');
-            try
-            {
-                if (root.Length == 3 && root[1] == ':')
-                {
-                    var di = new System.IO.DriveInfo(root);
-                    if (di.IsReady && !string.IsNullOrWhiteSpace(di.VolumeLabel)) head += " " + di.VolumeLabel;
-                }
-            }
-            catch { }
-            var parts = path.Substring(root.Length).Split(new[] { '\\' }, StringSplitOptions.RemoveEmptyEntries);
-            destinationShownFor = path;
-            destinationShown = parts.Length == 0 ? head : head + " > " + string.Join(" > ", parts);
-            return destinationShown;
-        }
-
-        /// <summary>Row 4: the labeled DESTINATION box, with Choose destination… at its right end.</summary>
-        FrameworkElement DestinationBox()
-        {
-            var dest = model.CompareDestination;
-            var g = new Grid();
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            var label = Ui.Text("DESTINATION", 10.5, Theme.Mute, FontWeights.SemiBold);
-            FrameworkElement value;
-            if (dest == null)
-            {
-                var none = Ui.Text("Not chosen yet", 14, Theme.Mute);
-                none.Opacity = 0.6;
-                value = none;
-            }
-            else
-            {
-                var x = Ui.Icon("\uE711", 8, Theme.Mute);
-                x.HorizontalAlignment = HorizontalAlignment.Center;
-                var clear = Ui.Plain(new Border { Width = 18, Height = 18, Child = x, Background = Brushes.Transparent }, () => model.SetDestination(null), "Stop using this destination");
-                var text = Ui.Text(DestinationText(dest), 14, Theme.Ink, FontWeights.SemiBold);
-                text.VerticalAlignment = VerticalAlignment.Center;
-                var line = Ui.Row(6, Ui.Icon("\uE72A", 11, Theme.Amber), text, clear);
-                line.ToolTip = dest;
-                value = line;
-            }
-            var texts = Ui.Column(1, label, value);
-            texts.VerticalAlignment = VerticalAlignment.Center;
-            g.Children.Add(texts);
-            var choose = Ui.Button("Choose destination…", model.ChooseDestination, enabled: !model.Busy);
-            choose.Height = RowHeight;
-            choose.Padding = new Thickness(16, 0, 16, 0);
-            choose.Margin = new Thickness(12, 0, 0, 0);
-            choose.VerticalAlignment = VerticalAlignment.Center;
-            Grid.SetColumn(choose, 1);
-            g.Children.Add(choose);
-            return new Border
-            {
-                Child = g,
-                MinHeight = 52,
-                Padding = new Thickness(14, 6, 10, 6),
-                Background = Theme.Brush(Theme.Card),
-                BorderBrush = Theme.Brush(Theme.Line),
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(10),
             };
         }
 
@@ -376,40 +388,76 @@ namespace Tidy.UI
             return Ui.Plain(box, action);
         }
 
+        /// <summary>The "Include Subfolder Contents" checkbox at the bottom left. Each tab has its own setting.</summary>
+        FrameworkElement SubfolderCheck()
+        {
+            bool on = model.IncludeSubfolders;
+            var box = new Border
+            {
+                Width = 20, Height = 20, CornerRadius = new CornerRadius(5),
+                BorderThickness = new Thickness(1.5),
+                BorderBrush = Theme.Brush(on ? Theme.Blue : Theme.Mute),
+                Background = on ? Theme.Brush(Theme.Blue) : Brushes.Transparent,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            if (on)
+            {
+                var tick = Ui.Icon("\uE73E", 12, Colors.White);
+                tick.HorizontalAlignment = HorizontalAlignment.Center;
+                box.Child = tick;
+            }
+            var label = Ui.Text("Include Subfolder Contents", 13.5, Theme.Ink, FontWeights.Medium);
+            var row = Ui.Row(9, box, label);
+            row.VerticalAlignment = VerticalAlignment.Center;
+            row.Cursor = Cursors.Hand;
+            row.Opacity = model.Busy ? 0.5 : 1;
+            row.Background = Brushes.Transparent;
+            row.ToolTip = model.Tab == Tab.Sort
+                ? "On: files inside every subfolder are sorted too, straight into the type folders. Off: only files directly in each folder."
+                : "On: copies are looked for inside subfolders too. Off: only files directly in each folder.";
+            row.MouseLeftButtonUp += (s, e) => { if (!model.Busy) model.SetIncludeSubfolders(!model.IncludeSubfolders); };
+            return row;
+        }
+
         void RenderBottom()
         {
             var g = new Grid();
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var check = SubfolderCheck();
+            g.Children.Add(check);
             if (model.Busy)
             {
-                var spin = Ui.Spinner(16);
-                spin.Margin = new Thickness(0, 0, 10, 0);
-                spin.VerticalAlignment = VerticalAlignment.Center;
-                g.Children.Add(spin);
+                var progress = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
+                if (model.Progress >= 0)
+                {
+                    progress.Children.Add(new System.Windows.Controls.ProgressBar { Width = 220, Height = 8, Minimum = 0, Maximum = 1, Value = model.Progress, Foreground = Theme.Brush(Theme.Blue), Background = Theme.Brush(Theme.Line), BorderThickness = new Thickness(0), Margin = new Thickness(0, 0, 12, 0), VerticalAlignment = VerticalAlignment.Center });
+                }
+                else
+                {
+                    var spin = Ui.Spinner(16);
+                    spin.Margin = new Thickness(0, 0, 10, 0);
+                    spin.VerticalAlignment = VerticalAlignment.Center;
+                    progress.Children.Add(spin);
+                }
+                var status = Ui.Text(model.Status.Text, 12.5, Theme.Mute, maxLines: 1);
+                status.VerticalAlignment = VerticalAlignment.Center;
+                status.MaxWidth = 340;
+                progress.Children.Add(status);
+                Grid.SetColumn(progress, 1);
+                g.Children.Add(progress);
             }
-            var status = Ui.Text(model.Status.Text, 12.5, model.Status.IsError ? Theme.Warn : Theme.Mute, maxLines: 3);
-            status.VerticalAlignment = VerticalAlignment.Center;
-            status.Margin = new Thickness(0, 0, 10, 0);
-            Grid.SetColumn(status, 1);
-            g.Children.Add(status);
             var buttons = new List<UIElement>();
             if (model.IsScanning) buttons.Add(Ui.Button("Stop", model.Stop));
             if (model.Tab == Tab.Sort)
             {
-                buttons.Add(Ui.Button("Add folders…", model.AddFolders, enabled: !model.Busy));
                 buttons.Add(Ui.Button("Undo last", model.UndoSort, enabled: !model.Busy));
-                if (model.SortState.Kind == SortKind.Queue)
-                {
-                    if (model.QueueFinished) buttons.Add(Ui.Button("Sort Another", model.SortAnother, primary: true, enabled: !model.Busy));
-                    else buttons.Add(Ui.Button("Start sorting", model.StartQueue, primary: true, enabled: model.CanStartQueue));
-                }
+                buttons.Add(Ui.Button("Preview", model.Preview, enabled: !model.Busy && model.SortFolders.Count > 0));
+                if (model.SortState.Kind == SortKind.Done)
+                    buttons.Add(Ui.Button("Sort Another", model.SortAnother, primary: true, enabled: !model.Busy));
                 else
-                {
-                    buttons.Add(Ui.Button("Preview", model.Preview, enabled: !model.Busy && model.Folder != null));
                     buttons.Add(Ui.Button("Move files", model.MoveFiles, primary: true, enabled: model.CanMove));
-                }
             }
             else
             {
@@ -417,7 +465,7 @@ namespace Tidy.UI
                 buttons.Add(Ui.Button("Compare", model.Compare, enabled: !model.Busy && model.CompareFolders.Count > 0));
                 buttons.Add(Ui.Button("Move extras to Duplicates", model.MoveExtras, primary: true, enabled: model.CanMoveExtras));
             }
-            foreach (Button b in buttons) b.Padding = new Thickness(16, 7, 16, 7);
+            foreach (Button b in buttons.OfType<Button>()) b.Padding = new Thickness(16, 7, 16, 7);
             var row = Ui.Row(10, buttons.ToArray());
             row.VerticalAlignment = VerticalAlignment.Center;
             Grid.SetColumn(row, 2);
