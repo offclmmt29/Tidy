@@ -211,6 +211,16 @@ namespace Tidy.UI
             Snap(window, outDir, "17-compare-subfolders-off");
             model.SetIncludeSubfolders(true);
             await Idle(model);
+            // many folders: the ones that don't fit on the pill line go behind "+N more"
+            var many = Enumerable.Range(1, 9).Select(i => Path.Combine(demo, "Holiday photos from the long trip " + i)).ToList();
+            foreach (var f in many) Directory.CreateDirectory(f);
+            model.AddCompareFolders(many);
+            await Idle(model);
+            Expect(model.CompareFolders.Count == 10, "many folders can be added");
+            Snap(window, outDir, "18-many-pills");
+            foreach (var f in many) model.RemoveCompareFolder(f);
+            await Idle(model);
+            Expect(model.CompareFolders.Count == 1, "pills can be removed again");
             model.Tab = Tab.Sort;
         }
 
