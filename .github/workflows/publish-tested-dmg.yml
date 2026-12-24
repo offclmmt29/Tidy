@@ -1,0 +1,33 @@
+name: Publish a tested Tidy.dmg
+
+# For when GitHub has no free Mac: attaches a Tidy.dmg that was built and tested on another Mac
+# (publish/Tidy.dmg on this branch) to its release. Runs on Linux and never touches Tidy.exe.
+on:
+  push:
+    branches: ["claude/project-thread-cxkw99"]
+    paths: ["publish/Tidy.dmg"]
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: v1.7.0
+      SHA: e46ba5db905d5ca628ba22f8ebf0c8a7bebfba227f3d16df53fdc18987bb302c
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check it is the tested file
+        run: echo "$SHA  publish/Tidy.dmg" | sha256sum -c
+      - name: Attach it to the release
+        run: |
+          gh release upload "$TAG" publish/Tidy.dmg --clobber
+          gh release edit "$TAG" --notes "Windows: download **Tidy.exe**. Mac: download **Tidy.dmg**, open it and drag Tidy onto Applications. First time on a Mac only: open Tidy, click Done, then go to System Settings > Privacy & Security and click Open Anyway."
+      - name: Download it again and compare
+        run: |
+          curl -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/Tidy.dmg" -o back.dmg
+          echo "$SHA  back.dmg" | sha256sum -c
+          gh release view "$TAG" --json assets,body
