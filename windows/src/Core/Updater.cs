@@ -26,10 +26,9 @@ namespace Tidy.Core
     /// </summary>
     public static class Updater
     {
-        // The code repository is private, so releases for the app are published in a public, downloads-only repository.
-        public static string ApiUrl = "https://api.github.com/repos/offclmmt29/tidy-downloads/releases?per_page=30";
+        public static string ApiUrl = "https://api.github.com/repos/offclmmt29/Tidy/releases?per_page=30";
         /// <summary>The only place a download may come from. Tests point it at a local server.</summary>
-        public static string TrustedPrefix = "https://github.com/offclmmt29/tidy-downloads/releases/download/";
+        public static string TrustedPrefix = "https://github.com/offclmmt29/Tidy/releases/download/";
         public const string AssetName = "Tidy.exe";
 
         static Updater()

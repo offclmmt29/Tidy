@@ -81,6 +81,13 @@ jobs:
           if (Test-Path "$exe.old") { throw "The previous version wasn't cleaned up" }
           "UPDATE OK: replaced itself, reopened, and removed the old file"
 
+      - name: Find and download the newest release from the real GitHub (not signed in)
+        run: |
+          $out = "$PWD\dist\updatecheck.txt"
+          $p = Start-Process -FilePath dist/Tidy.exe -ArgumentList '--updatecheck', $out -Wait -PassThru
+          Get-Content $out
+          if ($p.ExitCode -ne 0) { throw "The real update check failed" }
+
       - name: Print screenshots (so Claude can check them)
         continue-on-error: true
         run: |
