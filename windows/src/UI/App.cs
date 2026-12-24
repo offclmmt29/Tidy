@@ -20,6 +20,9 @@ namespace Tidy.UI
                 return SelfTest.Run(outFile);
             }
 
+            i = Array.IndexOf(args, "--sleep"); // used by the tests: stays running for a few seconds, does nothing
+            if (i >= 0) { System.Threading.Thread.Sleep(i + 1 < args.Length && int.TryParse(args[i + 1], out int ms) ? ms : 5000); return 0; }
+
             string shots = null;
             i = Array.IndexOf(args, "--screenshots");
             if (i >= 0 && i + 1 < args.Length)
@@ -28,6 +31,25 @@ namespace Tidy.UI
                 Directory.CreateDirectory(shots);
                 logPath = Path.Combine(shots, "log.txt");
                 Settings.ReadOnly = true;
+            }
+
+            if (shots == null)
+            {
+                // After an update the previous version is left next to this one as Tidy.exe.old: remove it.
+                try
+                {
+                    string me = Tidy.Core.Updater.CurrentExe;
+                    System.Threading.Tasks.Task.Run(() =>
+                    {
+                        for (int tries = 0; tries < 8; tries++)
+                        {
+                            Tidy.Core.Updater.CleanupOld(me); // the old copy may still be closing for a second or two
+                            if (!File.Exists(me + ".old")) break;
+                            System.Threading.Thread.Sleep(1500);
+                        }
+                    });
+                }
+                catch { }
             }
 
             var app = new App { ShutdownMode = ShutdownMode.OnMainWindowClose };
@@ -44,7 +66,11 @@ namespace Tidy.UI
             AppDomain.CurrentDomain.UnhandledException += (s, e) => Log("fatal: " + e.ExceptionObject);
 
             var window = new MainWindow();
-            if (shots != null)
+            if (args.Contains("--updatetest"))
+            {
+                window.Loaded += async (s, e) => await Screenshots.UpdateForReal(window);
+            }
+            else if (shots != null)
             {
                 window.Loaded += async (s, e) => await Screenshots.Run(window, shots);
             }

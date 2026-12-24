@@ -112,6 +112,7 @@ namespace Tidy.UI
                 e.Handled = true;
             };
 
+            InputBindings.Add(new KeyBinding(new Command(() => OpenSettings()), Key.OemComma, ModifierKeys.Control));
             InputBindings.Add(new KeyBinding(new Command(model.Choose), Key.O, ModifierKeys.Control));
             InputBindings.Add(new KeyBinding(new Command(() => model.Tab = Tab.Sort), Key.D1, ModifierKeys.Control));
             InputBindings.Add(new KeyBinding(new Command(() => model.Tab = Tab.Dupes), Key.D2, ModifierKeys.Control));
@@ -364,9 +365,35 @@ namespace Tidy.UI
 
         void RenderTabs()
         {
-            tabs.Child = Ui.Row(6,
+            var row = Ui.Row(6,
                 TabButton("Sort Folder", "\uE8F1", model.Tab == Tab.Sort, () => model.Tab = Tab.Sort),
                 TabButton("Check Duplicates", "\uE8C8", model.Tab == Tab.Dupes, () => model.Tab = Tab.Dupes));
+            var gear = Ui.Plain(new Border
+            {
+                Width = RowHeight, Height = RowHeight, CornerRadius = new CornerRadius(8), Background = Brushes.Transparent,
+                Child = new TextBlock { Text = "\uE713", FontFamily = Theme.Icons, FontSize = 17, Foreground = Theme.Brush(Theme.Mute), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center },
+            }, () => OpenSettings(), "Settings");
+            gear.HorizontalAlignment = HorizontalAlignment.Right;
+            gear.VerticalAlignment = VerticalAlignment.Center;
+            gear.Name = "SettingsButton";
+            SettingsButton = gear;
+            var g = new Grid();
+            g.Children.Add(row);
+            g.Children.Add(gear);
+            tabs.Child = g;
+        }
+
+        public Button SettingsButton;
+        SettingsWindow settings;
+
+        /// <summary>Opens Settings (the gear at the top right). Only one Settings window at a time.</summary>
+        public SettingsWindow OpenSettings()
+        {
+            if (settings != null) { settings.Activate(); return settings; }
+            settings = new SettingsWindow(this);
+            settings.Closed += (s, e) => settings = null;
+            settings.Show();
+            return settings;
         }
 
         static FrameworkElement TabButton(string title, string glyph, bool selected, Action action)

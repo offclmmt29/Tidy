@@ -1,6 +1,6 @@
 # Tidy
 
-A small app for Mac and Windows that sorts a folder into subfolders by file type and finds duplicate files. It runs entirely on your computer: no internet, no account, no Claude needed.
+A small app for Mac and Windows that sorts a folder into subfolders by file type and finds duplicate files. It runs entirely on your computer: no account, no Claude needed, and your files never leave it. On Windows it goes online only when you click Check for updates or Install update.
 
 ## Get it on Windows
 
@@ -9,6 +9,8 @@ A small app for Mac and Windows that sorts a folder into subfolders by file type
 3. The first time only: Windows may say "Windows protected your PC", because Tidy isn't from the Microsoft Store. Click **More info**, then **Run anyway**. After that it opens normally.
 
 Works on Windows 10 and 11. You can also drop a folder onto Tidy.exe to open it with that folder.
+
+**Updating (1.6.0 and newer).** Click the gear at the top right, then **Check for updates**. If there is a newer version, **Install update** downloads it from this page's releases, checks it, replaces Tidy.exe and reopens Tidy. Nothing is installed until you click.
 
 ## Get it on Mac
 

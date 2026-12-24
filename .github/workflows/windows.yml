@@ -60,6 +60,27 @@ jobs:
           if ($log -match "CHECK FAIL" -or $log -match "screenshots failed" -or $log -match "crash:") { throw "Window checks failed" }
           if (-not ($log -match "CHECKS: \d+ passed, 0 failed")) { throw "Window checks didn't finish" }
 
+      - name: Update a running copy for real (replace itself and reopen)
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP "update-test"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          $exe = Join-Path $dir "Tidy.exe"
+          Copy-Item dist/Tidy.exe $exe
+          $before = (Get-Item $exe).Length
+          $p = Start-Process -FilePath $exe -ArgumentList '--updatetest' -PassThru
+          if (-not $p.WaitForExit(90000)) { $p.Kill(); throw "The old version didn't close" }
+          Start-Sleep -Seconds 12
+          if (Test-Path "$exe.test.txt") { Get-Content "$exe.test.txt" }
+          Get-ChildItem $dir | Format-Table Name, Length
+          $new = @(Get-Process Tidy -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe -and $_.Id -ne $p.Id })
+          $title = if ($new.Count) { $new[0].MainWindowTitle } else { "" }
+          $new | Stop-Process -Force
+          if ((Get-Item $exe).Length -ne $before + 4) { throw "Tidy.exe wasn't replaced" }
+          if ($new.Count -ne 1) { throw "Expected one reopened Tidy, found $($new.Count)" }
+          if ($title -ne "Tidy") { throw "The reopened Tidy has no window (title '$title')" }
+          if (Test-Path "$exe.old") { throw "The previous version wasn't cleaned up" }
+          "UPDATE OK: replaced itself, reopened, and removed the old file"
+
       - name: Print screenshots (so Claude can check them)
         continue-on-error: true
         run: |
