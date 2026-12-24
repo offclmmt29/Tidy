@@ -19,6 +19,11 @@ public struct SortPlan: Sendable {
     public let folder: URL
     public let moves: [PlannedMove]
     public let unreadable: Int
+    /// True when files inside subfolders were included too.
+    public var includeSubfolders = false
+    /// With subfolders included: how many folders will move into Old folders once the files are sorted.
+    public var oldFolders = 0
+    public var nestedCount: Int { moves.filter { $0.file.relativePath.contains("/") }.count }
 }
 
 /// A set of files with identical contents found by Check Duplicates.
@@ -48,34 +53,62 @@ public struct MoveOutcome: Sendable {
     public var moved: [DoneMove] = []
     public var failed: [String] = []
     public var logs: [URL] = []
+    /// Files that couldn't be moved this time (locked, only in the cloud...). Try again can retry them.
+    public var retry: [PlannedMove] = []
+    /// Files not started because the run was cut short. Continue moves them.
+    public var remaining: [PlannedMove] = []
+    /// True when a drive went away part-way: the run stopped, nothing half-done was kept.
+    public var interrupted = false
+    /// The drive that was missing, like "Archive".
+    public var missing: String?
+    /// Original subfolders moved into "Old folders" (Include Subfolder Contents).
+    public var oldFolders = 0
+    /// Folders that stayed where they were, and why.
+    public var oldFolderNotes: [String] = []
+    public var pending: [PlannedMove] { retry + remaining }
+    public var hasPending: Bool { !retry.isEmpty || !remaining.isEmpty }
     public init() {}
+
+    /// Add the result of a second go (Try again / Continue) to this one.
+    public mutating func absorb(_ next: MoveOutcome) {
+        moved += next.moved
+        logs += next.logs
+        failed = next.failed
+        retry = next.retry
+        remaining = next.remaining
+        interrupted = next.interrupted
+        missing = next.missing
+    }
+}
+
+/// The files don't fit: how much they need, how much is free, and on which disk.
+public struct Shortfall: Sendable {
+    public let needed: Int64
+    public let free: Int64
+    public let place: String
 }
 
 public enum Planner {
     public static let duplicatesFolder = "Duplicates"
 
-    /// Plan where each loose file in `folder` goes. Files go into a subfolder named after their
-    /// type. A file that's an exact copy of another (a loose file, or one already sorted into
-    /// its type folder) goes into Duplicates instead. With `deep`, copies anywhere in the
-    /// subfolders are found too and moved into Duplicates, keeping the oldest copy.
-    public static func planSort(folder: URL, deep: Bool, separateDuplicates: Bool = true, status: ((String) -> Void)? = nil,
-                                cancelled: () -> Bool = { false }) -> SortPlan {
-        status?("Looking at files…")
-        let loose = Scanner.looseFiles(in: folder)
+    public static let oldFoldersName = "Old folders"
+
+    /// Plan where each loose file in `folder` goes: into a subfolder named after its type. With
+    /// `includeSubfolders`, files at every depth are planned, straight into the type folders. A file
+    /// that's an exact copy of another (one being sorted, or one already in its type folder) is marked
+    /// as a duplicate, but sorted by type like everything else. `destinationInside` is false when the
+    /// files go to an output folder instead of staying inside `folder`.
+    public static func planSort(folder: URL, includeSubfolders: Bool = false, destinationInside: Bool = true,
+                                status: ((String) -> Void)? = nil, cancelled: () -> Bool = { false }) -> SortPlan {
+        status?(includeSubfolders ? "Looking at files, including subfolders…" : "Looking at files…")
+        let loose = includeSubfolders
+            ? nestedFiles(in: folder, destinationInside: destinationInside, status: status, cancelled: cancelled)
+            : Scanner.looseFiles(in: folder)
         var pool = loose
         var poolPaths = Set(loose.map(\.url.path))
         var alreadySorted = Set<String>()
-
         for cat in Set(loose.map { Categories.forFile(named: $0.name).name }) {
-            let dir = folder.appendingPathComponent(cat, isDirectory: true)
-            for f in Scanner.looseFiles(in: dir) where !poolPaths.contains(f.url.path) {
-                pool.append(f); poolPaths.insert(f.url.path); alreadySorted.insert(f.url.path)
-            }
-        }
-        if deep {
-            let all = Scanner.allFiles(in: folder, skip: folder.appendingPathComponent(duplicatesFolder),
-                                       progress: { status?("Looking in subfolders… \($0) files") }, cancelled: cancelled)
-            for f in all where !poolPaths.contains(f.url.path) {
+            for f in Scanner.looseFiles(in: folder.appendingPathComponent(cat, isDirectory: true)) where !poolPaths.contains(f.url.path) {
                 pool.append(f); poolPaths.insert(f.url.path); alreadySorted.insert(f.url.path)
             }
         }
@@ -85,41 +118,137 @@ public enum Planner {
         }, cancelled: cancelled)
 
         var copyOf: [String: URL] = [:]
-        var deepExtras: [FileItem] = []
-        let loosePaths = Set(loose.map(\.url.path))
         for group in found.groups {
-            let keep = (deep ? nil : group.first { alreadySorted.contains($0.url.path) }) ?? Duplicates.defaultKeeper(group)
-            for f in group where f.url.path != keep.url.path && (deep || !alreadySorted.contains(f.url.path)) {
+            let keep = group.first { alreadySorted.contains($0.url.path) } ?? Duplicates.defaultKeeper(group)
+            for f in group where f.url.path != keep.url.path && !alreadySorted.contains(f.url.path) {
                 copyOf[f.url.path] = keep.url
-                if separateDuplicates && !loosePaths.contains(f.url.path) { deepExtras.append(f) }
             }
         }
 
         var taken = Set<String>()
         var moves: [PlannedMove] = []
         for f in loose {
-            let keep = copyOf[f.url.path]
-            let cat = (keep != nil && separateDuplicates) ? duplicatesFolder : Categories.forFile(named: f.name).name
+            let cat = Categories.forFile(named: f.name).name
             let to = FileOps.freeName(folder.appendingPathComponent(cat).appendingPathComponent(f.name), taken: &taken)
-            moves.append(PlannedMove(file: f, to: to, category: cat, copyOf: keep))
+            moves.append(PlannedMove(file: f, to: to, category: cat, copyOf: copyOf[f.url.path]))
         }
-        let base = folder.standardizedFileURL.path
-        for f in deepExtras {
-            let rel = String(f.url.standardizedFileURL.path.dropFirst(base.count + 1))
-            let to = FileOps.freeName(folder.appendingPathComponent(duplicatesFolder).appendingPathComponent(rel), taken: &taken)
-            moves.append(PlannedMove(file: f, to: to, category: duplicatesFolder, copyOf: copyOf[f.url.path]))
-        }
-        return SortPlan(folder: folder, moves: moves, unreadable: found.unreadable)
+        let old = includeSubfolders ? oldFolderCandidates(in: folder, typeFoldersStay: destinationInside).count : 0
+        return SortPlan(folder: folder, moves: moves, unreadable: found.unreadable, includeSubfolders: includeSubfolders, oldFolders: old)
     }
 
-    /// Look through several folders (and their subfolders) for files that are exactly the same.
-    public static func planCompare(folders: [URL], status: ((String) -> Void)? = nil,
+    static func isOldFoldersName(_ name: String) -> Bool { name.caseInsensitiveCompare(oldFoldersName) == .orderedSame }
+
+    /// True for the names of the folders Tidy sorts into (Images, Documents, Duplicates...).
+    static func isTypeFolderName(_ name: String) -> Bool {
+        Categories.everything.contains { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+    }
+
+    /// Every plain file in `folder` and all its subfolders, each once. Loose files come first, so they
+    /// get the plain name when two files share one. When files are sorted inside `folder` itself, its
+    /// type folders are not looked into: they're where files are going. Old folders never is.
+    static func nestedFiles(in folder: URL, destinationInside: Bool, status: ((String) -> Void)?, cancelled: () -> Bool) -> [FileItem] {
+        let files = Scanner.allFiles(in: folder,
+                                     skipTopFolder: { isOldFoldersName($0) || (destinationInside && isTypeFolderName($0)) },
+                                     progress: { status?("Looking at files, including subfolders… \($0) files") }, cancelled: cancelled)
+        return files.sorted { a, b in
+            let na = a.relativePath.contains("/"), nb = b.relativePath.contains("/")
+            return na != nb ? nb : a.relativePath.localizedStandardCompare(b.relativePath) == .orderedAscending
+        }
+    }
+
+    // MARK: Old folders
+
+    /// The folders directly inside `source` that go into "Old folders" after a sort with subfolders
+    /// included. Left alone: Old folders itself, hidden folders, links, apps and libraries, and (when
+    /// files are sorted inside the folder, `typeFoldersStay`) Tidy's own type folders. Also left alone:
+    /// a folder holding a file that hasn't been moved yet (`pending`), or holding or being one of
+    /// `keepOut` (another queued folder, the output folder).
+    static func oldFolderCandidates(in source: URL, typeFoldersStay: Bool, pending: [URL] = [], keepOut: [URL] = []) -> [URL] {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: source.path)) ?? []
+        var out: [URL] = []
+        for name in names where !Safety.isSkippedName(name) && !isOldFoldersName(name) {
+            if typeFoldersStay && isTypeFolderName(name) { continue }
+            let url = source.appendingPathComponent(name, isDirectory: true)
+            guard let v = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .isPackageKey, .isHiddenKey]),
+                  v.isDirectory == true, v.isSymbolicLink != true, v.isHidden != true, v.isPackage != true,
+                  !Safety.packageExtensions.contains(Categories.fileExtension(name)) else { continue }
+            if pending.contains(where: { FileOps.isInside($0, url) }) { continue }
+            if keepOut.contains(where: { $0.path == url.path || FileOps.isInside($0, url) }) { continue }
+            out.append(url)
+        }
+        return out.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+    }
+
+    public struct OldFoldersResult: Sendable {
+        public var moved = 0
+        public var notes: [String] = []
+        /// The undo log the folder moves were written to (nil if nothing was moved).
+        public var log: URL?
+    }
+
+    /// After the files are sorted: move every original subfolder of `source`, empty or not, with its own
+    /// contents and nesting, into "Old folders" inside `source`. A name already in there becomes
+    /// "name (2)". Each move is written to the undo log (`log`, or a new one) so Undo puts the folders
+    /// back first. A folder that can't be moved stays where it was and is listed in `notes`.
+    public static func moveOldFolders(in source: URL, typeFoldersStay: Bool, pending: [URL] = [], keepOut: [URL] = [], log logURL: URL? = nil) -> OldFoldersResult {
+        var result = OldFoldersResult(log: logURL)
+        let candidates = oldFolderCandidates(in: source, typeFoldersStay: typeFoldersStay, pending: pending, keepOut: keepOut)
+        if candidates.isEmpty { return result }
+        let oldRoot = source.appendingPathComponent(oldFoldersName, isDirectory: true)
+        if FileOps.exists(oldRoot) && !FileOps.isFolder(oldRoot) {
+            result.notes.append("There's a file called Old folders here, so the old folders were left where they were.")
+            return result
+        }
+        guard let log = logURL != nil ? try? RunLog(appendingTo: logURL!) : try? RunLog(in: source) else {
+            result.notes.append("Couldn't start the undo log, so the old folders were left where they were.")
+            return result
+        }
+        result.log = log.url
+        var madeRoot = false
+        if !FileOps.isFolder(oldRoot) {
+            do {
+                try FileManager.default.createDirectory(at: oldRoot, withIntermediateDirectories: false)
+                log.made(oldRoot)
+                madeRoot = true
+            } catch { result.notes.append("Couldn't make the Old folders folder: \(error.localizedDescription)") }
+        }
+        if FileOps.isFolder(oldRoot) {
+            for folder in candidates {
+                do {
+                    let final = try FileOps.moveFolderNoReplace(from: folder, to: oldRoot.appendingPathComponent(folder.lastPathComponent, isDirectory: true), firstNumber: 2)
+                    result.moved += 1
+                    try log.movedFolder(from: folder, to: final)
+                } catch {
+                    let missing = FileOps.missingRoot(source)
+                    result.notes.append("\(folder.lastPathComponent) stayed where it was: " + (missing.map { "\($0) isn't connected." } ?? error.localizedDescription))
+                    if missing != nil { break }
+                }
+            }
+        }
+        log.close()
+        if result.moved == 0 {
+            if madeRoot { FileOps.removeIfEmpty(oldRoot) }
+            if logURL == nil { setAside(log.url); result.log = nil }
+        }
+        return result
+    }
+
+    /// Nothing was moved, so there's nothing to undo: rename the empty log out of the way.
+    private static func setAside(_ log: URL) {
+        let undone = log.deletingLastPathComponent()
+            .appendingPathComponent(log.lastPathComponent.replacingOccurrences(of: RunLog.prefix, with: RunLog.undonePrefix))
+        _ = try? FileOps.moveNoReplace(from: log, to: undone)
+    }
+
+    /// Look through one or more folders (and their subfolders) for files that are exactly the same.
+    public static func planCompare(folders: [URL], includeSubfolders: Bool = true, status: ((String) -> Void)? = nil,
                                    cancelled: () -> Bool = { false }) -> ComparePlan {
         var all: [FileItem] = []
         var perFolder: [Int] = []
         for (i, folder) in folders.enumerated() {
             status?("Looking inside \(folder.lastPathComponent)…")
-            let files = Scanner.allFiles(in: folder, root: i, skip: folder.appendingPathComponent(duplicatesFolder),
+            let files = !includeSubfolders ? Scanner.looseFiles(in: folder, root: i)
+                : Scanner.allFiles(in: folder, root: i, skip: folder.appendingPathComponent(duplicatesFolder),
                                          progress: { status?("Looking inside \(folder.lastPathComponent)… \($0) files") },
                                          cancelled: cancelled)
             perFolder.append(files.count)
@@ -167,10 +296,32 @@ public enum Planner {
 
     /// True when both are on the same disk, so a file can be moved between them by renaming.
     public static func sameDisk(_ a: URL, _ b: URL) -> Bool {
-        let key: URLResourceKey = .volumeIdentifierKey
-        guard let va = try? a.resourceValues(forKeys: [key]).allValues[key] as? NSObject,
-              let vb = try? b.resourceValues(forKeys: [key]).allValues[key] as? NSObject else { return false }
-        return va.isEqual(vb)
+        guard let da = FileOps.disk(of: a), let db = FileOps.disk(of: b) else { return false }
+        return da == db
+    }
+
+    /// Before moving: if files have to be copied to another disk and it doesn't have room for them all,
+    /// says how much is needed and how much is free. nil when everything fits.
+    public static func spaceShortfall(_ moves: [PlannedMove]) -> Shortfall? {
+        var need: [Int32: (bytes: Int64, at: URL)] = [:]
+        for m in moves {
+            let place = FileOps.existingAncestor(m.to.deletingLastPathComponent())
+            guard let there = FileOps.disk(of: place), let here = FileOps.disk(of: m.from), here != there else { continue }
+            need[there] = ((need[there]?.bytes ?? 0) + m.file.size, place)
+        }
+        for (_, n) in need {
+            if let free = FileOps.freeSpace(n.at), free < n.bytes {
+                return Shortfall(needed: n.bytes, free: free, place: FileOps.diskName(n.at))
+            }
+        }
+        return nil
+    }
+
+    /// With "Include Subfolder Contents" on, a folder inside another chosen folder is already covered
+    /// by it: returns the folders without those, and which were left out.
+    public static func dropInner(_ folders: [URL]) -> (kept: [URL], left: [URL]) {
+        let left = folders.filter { f in folders.contains { FileOps.isInside(f, $0) } }
+        return (folders.filter { !left.contains($0) }, left)
     }
 
     /// Copies in the first folder first, then oldest first.
@@ -206,7 +357,6 @@ public enum Planner {
         return byRoot
     }
 
-    /// Do the moves, writing each one to a log in `root` the moment it happens.
     /// For the Sort queue: the same moves as `plan`, but into `dest` (each source gets its own
     /// output subfolder) instead of inside the source folder.
     public static func retarget(_ plan: SortPlan, into dest: URL) -> [PlannedMove] {
@@ -235,34 +385,65 @@ public enum Planner {
         return candidate
     }
 
-    public static func perform(_ moves: [PlannedMove], root: URL, allowCopy: Bool = false, progress: ((Int, Int) -> Void)? = nil) -> MoveOutcome {
+    /// Do the moves, writing each one to a log in `root` the moment it happens. `foldersRoot` is where
+    /// new folders may be made and tracked for Undo (`root` itself when nil). A file that can't be moved
+    /// is left alone and listed in `retry`. If a drive disappears the run stops and the rest are listed
+    /// in `remaining`.
+    public static func perform(_ moves: [PlannedMove], root: URL, foldersRoot: URL? = nil, allowCopy: Bool = false, progress: ((Int, Int) -> Void)? = nil) -> MoveOutcome {
         var outcome = MoveOutcome()
-        guard !moves.isEmpty else { return outcome }
+        guard let first = moves.first else { return outcome }
+        if let gone = FileOps.missingRoot(root) ?? FileOps.missingRoot(first.to) {
+            outcome.interrupted = true; outcome.missing = gone; outcome.remaining = moves
+            return outcome
+        }
         let log: RunLog
         do { log = try RunLog(in: root) } catch {
             outcome.failed = moves.map { "\($0.file.name): couldn't start the undo log, so nothing was moved." }
+            outcome.retry = moves
             return outcome
         }
-        defer { log.close() }
         outcome.logs = [log.url]
         for (i, move) in moves.enumerated() {
+            var done = false
             do {
-                try FileOps.makeFolders(for: move.to, under: root, made: { log.made($0) })
+                try FileOps.makeFolders(for: move.to, under: foldersRoot ?? root, made: { log.made($0) })
                 let final = try FileOps.moveOrCopy(from: move.from, to: move.to, allowCopy: allowCopy)
-                log.moved(from: move.from, to: final)
                 outcome.moved.append(DoneMove(plan: move, now: final))
+                done = true
+                try log.moved(from: move.from, to: final)
             } catch {
-                outcome.failed.append("\(move.file.name): \(error.localizedDescription)")
+                if let gone = goneDrive(move) {
+                    // a drive went away: stop here. The original of a file that didn't make it was never removed.
+                    outcome.interrupted = true; outcome.missing = gone
+                    outcome.remaining = Array(moves[(done ? i + 1 : i)...])
+                    break
+                }
+                if done {
+                    outcome.failed.append("\(move.file.name): moved, but it couldn't be written to the undo log, so Undo won't bring it back.")
+                } else {
+                    outcome.failed.append("\(move.file.name): \(error.localizedDescription)")
+                    outcome.retry.append(move)
+                }
             }
             progress?(i + 1, moves.count)
         }
+        log.close()
         if outcome.moved.isEmpty {
-            // nothing moved, so there's nothing to undo: set the empty log aside
-            log.close()
-            let undone = root.appendingPathComponent(log.url.lastPathComponent.replacingOccurrences(of: RunLog.prefix, with: RunLog.undonePrefix))
-            _ = try? FileOps.moveNoReplace(from: log.url, to: undone)
+            setAside(log.url)
             outcome.logs = []
         }
         return outcome
+    }
+
+    /// After a move failed: the drive that is no longer connected, if that's why. A drive that was just
+    /// unplugged can take a moment to disappear, so when its folders have stopped answering, wait briefly.
+    private static func goneDrive(_ move: PlannedMove) -> String? {
+        for _ in 0..<15 {
+            if let gone = FileOps.missingRoot(move.from) ?? FileOps.missingRoot(move.to) { return gone }
+            let answering = [move.from, move.to].allSatisfy { FileOps.disk(of: $0.deletingLastPathComponent()) != nil }
+            if answering { return nil }
+            usleep(100_000)
+        }
+        return nil
     }
 }

@@ -2,8 +2,8 @@ import Foundation
 
 /// A hidden file in the tidied folder that records every move as it happens, so Undo works
 /// even if Tidy is closed or the Mac restarts part-way through. One JSON object per line:
-/// {"made": folder} for each folder Tidy created, {"from": old, "to": new} for each move.
-/// (Same format as the earlier Tidy app, so either one can undo the other's runs.)
+/// {"made": folder} for each folder Tidy created, {"from": old, "to": new} for each move,
+/// {"dfrom": old, "dto": new} for each whole folder moved into Old folders. (Same as on Windows.)
 public final class RunLog {
     public static let prefix = ".tidy-app-log-"
     public static let undonePrefix = ".tidy-app-undone-"
@@ -27,13 +27,24 @@ public final class RunLog {
         handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
     }
 
-    public func made(_ folder: URL) { write(["made": folder.path]) }
-    public func moved(from: URL, to: URL) { write(["from": from.path, "to": to.path]) }
+    /// Open a log that already exists and add to the end of it (the folder moves of a sort go in the sort's own log).
+    public init(appendingTo log: URL) throws {
+        let fd = open(log.path, O_WRONLY | O_APPEND)
+        guard fd >= 0 else { throw MoveError.system(errno) }
+        url = log
+        handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+    }
 
-    private func write(_ row: [String: String]) {
-        guard var data = try? JSONSerialization.data(withJSONObject: row, options: [.withoutEscapingSlashes, .sortedKeys]) else { return }
+    public func made(_ folder: URL) { try? write(["made": folder.path]) }
+    public func moved(from: URL, to: URL) throws { try write(["from": from.path, "to": to.path]) }
+    /// A whole folder moved (into Old folders). Undone before the files, because it was written after them.
+    public func movedFolder(from: URL, to: URL) throws { try write(["dfrom": from.path, "dto": to.path]) }
+
+    private func write(_ row: [String: String]) throws {
+        var data = try JSONSerialization.data(withJSONObject: row, options: [.withoutEscapingSlashes, .sortedKeys])
         data.append(0x0A)
-        handle.write(data)
+        try handle.write(contentsOf: data)
+        fsync(handle.fileDescriptor)
     }
 
     public func close() { try? handle.close() }
@@ -51,12 +62,30 @@ public final class RunLog {
         rows(log).filter { $0["from"] != nil }.count
     }
 
+    /// Drives that this log's files are on, or came from, that aren't connected right now.
+    public static func missingRoots(_ log: URL) -> [String] {
+        var out: [String] = []
+        for row in rows(log) {
+            for key in ["from", "to", "dfrom", "dto"] {
+                if let p = row[key], let m = FileOps.missingRoot(URL(fileURLWithPath: p)), !out.contains(m) { out.append(m) }
+            }
+        }
+        return out
+    }
+
     public struct UndoResult: Sendable {
         public var back = 0       // files put back
         public var renamed = 0    // put back with " (1)" because their old spot was taken
         public var missing = 0    // no longer where Tidy put them (moved or binned since)
         public var failed = 0
+        public var folders = 0      // old folders put back
+        public var foldersLeft = 0  // old folders that couldn't be put back (moved or deleted since)
         public init() {}
+
+        public mutating func add(_ r: UndoResult) {
+            back += r.back; renamed += r.renamed; missing += r.missing; failed += r.failed
+            folders += r.folders; foldersLeft += r.foldersLeft
+        }
     }
 
     /// Put back every move in a log, newest first. Never replaces anything; a file whose old
@@ -67,6 +96,15 @@ public final class RunLog {
         var made: [URL] = []
         for row in rows(log).reversed() {
             if let m = row["made"] { made.append(URL(fileURLWithPath: m)); continue }
+            if let dfrom = row["dfrom"], let dto = row["dto"] {
+                let src = URL(fileURLWithPath: dto, isDirectory: true), dst = URL(fileURLWithPath: dfrom, isDirectory: true)
+                do {
+                    try FileManager.default.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try FileOps.moveFolderNoReplace(from: src, to: dst, firstNumber: 1) // never replaces a folder that is there now
+                    result.folders += 1
+                } catch { result.foldersLeft += 1 }
+                continue
+            }
             guard let from = row["from"], let to = row["to"] else { continue }
             let src = URL(fileURLWithPath: to), dst = URL(fileURLWithPath: from)
             guard FileOps.exists(src) else { result.missing += 1; continue }

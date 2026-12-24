@@ -13,6 +13,7 @@ rm -rf dist && mkdir -p dist/Tidy.app/Contents/MacOS dist/Tidy.app/Contents/Reso
 cp "$BIN" dist/Tidy.app/Contents/MacOS/Tidy
 sed -e "s/__VERSION__/$VERSION/" -e "s/__BUILD__/$BUILD/" Resources/Info.plist > dist/Tidy.app/Contents/Info.plist
 iconutil -c icns Resources/AppIcon.iconset -o dist/Tidy.app/Contents/Resources/AppIcon.icns
+cp Resources/CHANGELOG.txt dist/Tidy.app/Contents/Resources/CHANGELOG.txt
 printf 'APPL????' > dist/Tidy.app/Contents/PkgInfo
 
 # Free "ad-hoc" signature (no paid Apple account). macOS asks once before the first open.

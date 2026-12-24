@@ -27,7 +27,7 @@
 	<key>NSRequiresAquaSystemAppearance</key>
 	<false/>
 	<key>NSHumanReadableCopyright</key>
-	<string>Made for Morris. Free, offline, never deletes anything.</string>
+	<string>Made for Morris. Free, works offline, never deletes anything.</string>
 	<key>NSDesktopFolderUsageDescription</key>
 	<string>Tidy sorts the files in folders you choose. It never deletes anything.</string>
 	<key>NSDocumentsFolderUsageDescription</key>

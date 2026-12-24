@@ -1,0 +1,18 @@
+## 1.7.0
+- Mac Tidy now does everything Windows Tidy does.
+- New header: tabs, then your folders as small pills, then + to add folders and the output folder or destination.
+- Sort Folder sorts each folder inside itself by default. An output folder is optional.
+- Include Subfolder Contents: files inside subfolders are sorted by type into the main folders. It is a separate setting on each tab.
+- With Include Subfolder Contents on, once your files are sorted, Tidy moves the original subfolders (even empty ones) into one folder called Old folders, inside the folder you sorted. They keep their names and what is inside them.
+- If a name is already in Old folders, the new one becomes "Trip (2)". Nothing is ever replaced.
+- Undo puts the old folders back first, then the files.
+- No more warning when the destination is on a different drive. Tidy checks there is enough room first and stops only if there isn't.
+- If a drive is unplugged part-way, Tidy stops, keeps the originals it hadn't finished copying, and offers Continue or Undo.
+- Files that are locked, being changed by another app or only in the cloud are skipped and listed, with Try again.
+- Files copied to another drive keep their Finder tags and dates.
+- New: a gear button at the top right opens Settings, where you can install updates. It only happens when you click.
+- New: Settings has "What's new", and "See details" when an update is found.
+## 1.3.0
+- Check Duplicates can move extra copies to a destination on any drive.
+- Sort Another starts a new sort without restarting Tidy.
+- Queue several folders, each sorted on its own.

@@ -25,39 +25,44 @@ public struct FileItem: Hashable, Identifiable, Sendable {
 
 public enum Scanner {
     static let keys: [URLResourceKey] = [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey,
-                                          .isPackageKey, .fileSizeKey, .contentModificationDateKey]
+                                          .isPackageKey, .isHiddenKey, .fileSizeKey, .contentModificationDateKey]
 
     /// Plain files sitting at the top of `folder` (not hidden, not links, not apps or folders).
-    public static func looseFiles(in folder: URL) -> [FileItem] {
+    public static func looseFiles(in folder: URL, root: Int = 0) -> [FileItem] {
         let fm = FileManager.default
         guard let names = try? fm.contentsOfDirectory(atPath: folder.path) else { return [] }
         var out: [FileItem] = []
         for name in names where !Safety.isSkippedName(name) {
             let url = folder.appendingPathComponent(name)
-            if let item = item(for: url, root: 0, relative: name) { out.append(item) }
+            if let item = item(for: url, root: root, relative: name) { out.append(item) }
         }
         return out.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
     /// Every plain file in `folder` and its subfolders, leaving out hidden things, app and
-    /// library packages, and the folder `skip` (Tidy's own Duplicates folder).
-    public static func allFiles(in folder: URL, root: Int = 0, skip: URL? = nil,
+    /// library packages, the folder `skip` (Tidy's own Duplicates folder), and folders directly
+    /// inside `folder` whose name `skipTopFolder` picks (such as Tidy's own type folders).
+    public static func allFiles(in folder: URL, root: Int = 0, skip: URL? = nil, skipTopFolder: ((String) -> Bool)? = nil,
                                 progress: ((Int) -> Void)? = nil, cancelled: () -> Bool = { false }) -> [FileItem] {
         let base = folder.standardizedFileURL.path
         let skipPath = skip?.standardizedFileURL.path
         var out: [FileItem] = []
         var stack: [URL] = [folder]
         let fm = FileManager.default
+        var top = true
         while let dir = stack.popLast() {
             if cancelled() { break }
+            let isTop = top
+            top = false
             guard let names = try? fm.contentsOfDirectory(atPath: dir.path) else { continue }
             for name in names.sorted() where !Safety.isSkippedName(name) {
                 let url = dir.appendingPathComponent(name)
                 guard let values = try? url.resourceValues(forKeys: Set(keys)) else { continue }
-                if values.isSymbolicLink == true { continue }
+                if values.isSymbolicLink == true || values.isHidden == true { continue }
                 if values.isDirectory == true {
                     if values.isPackage == true || Safety.packageExtensions.contains(Categories.fileExtension(name)) { continue }
                     if let skipPath, url.standardizedFileURL.path == skipPath { continue }
+                    if isTop, let skipTopFolder, skipTopFolder(name) { continue }
                     stack.append(url)
                     continue
                 }
@@ -71,18 +76,13 @@ public enum Scanner {
         return out
     }
 
-    /// Plain files directly inside `folder` (used for already-sorted type folders).
-    static func filesDirectlyInside(_ folder: URL) -> [FileItem] {
-        looseFiles(in: folder)
-    }
-
     static func item(for url: URL, root: Int, relative: String) -> FileItem? {
         guard let values = try? url.resourceValues(forKeys: Set(keys)) else { return nil }
         return item(for: url, values: values, root: root, relative: relative)
     }
 
     static func item(for url: URL, values: URLResourceValues, root: Int, relative: String) -> FileItem? {
-        guard values.isSymbolicLink != true, values.isRegularFile == true, values.isPackage != true else { return nil }
+        guard values.isSymbolicLink != true, values.isHidden != true, values.isRegularFile == true, values.isPackage != true else { return nil }
         return FileItem(url: url, size: Int64(values.fileSize ?? 0),
                         modified: values.contentModificationDate ?? Date.distantPast,
                         root: root, relativePath: relative)
@@ -127,6 +127,7 @@ public enum Duplicates {
 
     /// SHA-256 of the first and last 64 KB.
     static func quickHash(_ url: URL, size: Int64) -> String? {
+        if FileOps.isCloudOnly(url) { return nil } // reading it would make the Mac download it
         guard let fh = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? fh.close() }
         var hasher = SHA256()
