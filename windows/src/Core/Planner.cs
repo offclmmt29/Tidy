@@ -32,6 +32,8 @@ namespace Tidy.Core
         public int Unreadable;
         /// <summary>True when files inside subfolders were included too.</summary>
         public bool IncludeSubfolders;
+        /// <summary>With subfolders included: how many folders will move into Old folders once the files are sorted.</summary>
+        public int OldFolders;
         public int NestedCount => Moves.Count(m => m.File.RelativePath.IndexOf('\\') >= 0);
     }
 
@@ -73,6 +75,10 @@ namespace Tidy.Core
         public bool Interrupted;
         /// <summary>The drive that was missing, like "E:".</summary>
         public string Missing;
+        /// <summary>Original subfolders moved into "Old folders" (Include Subfolder Contents).</summary>
+        public int OldFolders;
+        /// <summary>Folders that stayed where they were, and why.</summary>
+        public List<string> OldFolderNotes = new List<string>();
         public bool HasPending => Retry.Count > 0 || Remaining.Count > 0;
 
         /// <summary>Add the result of a second go (Try again / Continue) to this one.</summary>
@@ -143,7 +149,114 @@ namespace Tidy.Core
                 string to = FileOps.FreeName(Path.Combine(folder, cat, f.Name), taken);
                 moves.Add(new PlannedMove(f, to, cat, keep));
             }
-            return new SortPlan { Folder = folder, Moves = moves, Unreadable = found.unreadable, IncludeSubfolders = includeSubfolders };
+            int oldFolders = includeSubfolders ? OldFolderCandidates(folder, destinationInside, null, null).Count : 0;
+            return new SortPlan { Folder = folder, Moves = moves, Unreadable = found.unreadable, IncludeSubfolders = includeSubfolders, OldFolders = oldFolders };
+        }
+
+        public const string OldFoldersName = "Old folders";
+
+        public static bool IsOldFoldersName(string name) => string.Equals(name, OldFoldersName, StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// The folders directly inside source that go into "Old folders" after a sort with subfolders included.
+        /// Left alone: Old folders itself, hidden/system folders and links, and (when files are sorted inside the
+        /// folder, typeFoldersStay) Tidy's own type folders. Also left alone: a folder holding a file that hasn't
+        /// been moved yet (pendingFiles), or holding or being one of keepOut (another queued folder, the output folder).
+        /// </summary>
+        public static List<DirectoryInfo> OldFolderCandidates(string source, bool typeFoldersStay, IEnumerable<string> pendingFiles, IEnumerable<string> keepOut)
+        {
+            var pending = pendingFiles?.ToList() ?? new List<string>();
+            var keep = keepOut?.Select(FileOps.Trim).ToList() ?? new List<string>();
+            var result = new List<DirectoryInfo>();
+            List<DirectoryInfo> dirs;
+            try { dirs = new DirectoryInfo(source).EnumerateDirectories().ToList(); } catch { return result; }
+            foreach (var d in dirs)
+            {
+                if (Safety.IsSkippedName(d.Name) || IsOldFoldersName(d.Name)) continue;
+                if (typeFoldersStay && IsTypeFolderName(d.Name)) continue;
+                FileAttributes a;
+                try { a = d.Attributes; } catch { continue; }
+                if ((a & (FileAttributes.Hidden | FileAttributes.System | FileAttributes.ReparsePoint)) != 0) continue;
+                string full = FileOps.Trim(d.FullName);
+                if (pending.Any(p => FileOps.IsInside(p, full))) continue;
+                if (keep.Any(k => FileOps.PathComparer.Equals(k, full) || FileOps.IsInside(k, full))) continue;
+                result.Add(d);
+            }
+            result.Sort((x, y) => Native.StrCmpLogicalW(x.Name, y.Name));
+            return result;
+        }
+
+        public sealed class OldFoldersResult
+        {
+            public int Moved;
+            public List<string> Notes = new List<string>();
+            /// <summary>The undo log the folder moves were written to (null if nothing was moved).</summary>
+            public string Log;
+        }
+
+        /// <summary>
+        /// After the files are sorted: move every original subfolder of source, empty or not, with its own
+        /// contents and nesting, into "Old folders" inside source. A name already in there becomes "name (2)".
+        /// Each move is written to the undo log (logPath, or a new log) so Undo puts the folders back first.
+        /// A folder that can't be moved (something inside is open) stays where it was and is listed in Notes.
+        /// </summary>
+        public static OldFoldersResult MoveOldFolders(string source, bool typeFoldersStay, IEnumerable<string> pendingFiles, IEnumerable<string> keepOut, string logPath)
+        {
+            var result = new OldFoldersResult { Log = logPath };
+            var candidates = OldFolderCandidates(source, typeFoldersStay, pendingFiles, keepOut);
+            if (candidates.Count == 0) return result;
+            string oldRoot = Path.Combine(source, OldFoldersName);
+            if (FileOps.Exists(oldRoot) && !FileOps.IsFolder(oldRoot))
+            {
+                result.Notes.Add("There's a file called Old folders here, so the old folders were left where they were.");
+                return result;
+            }
+            bool newLog = logPath == null, madeRoot = false;
+            RunLog log;
+            try { log = logPath != null ? RunLog.Append(logPath) : new RunLog(source); }
+            catch
+            {
+                result.Notes.Add("Couldn't start the undo log, so the old folders were left where they were.");
+                return result;
+            }
+            try
+            {
+                result.Log = log.Path;
+                if (!FileOps.IsFolder(oldRoot))
+                {
+                    Directory.CreateDirectory(oldRoot);
+                    log.Made(oldRoot);
+                    madeRoot = true;
+                }
+                foreach (var d in candidates)
+                {
+                    string from = FileOps.Trim(d.FullName);
+                    try
+                    {
+                        string final = FileOps.MoveFolderNoReplace(from, Path.Combine(oldRoot, d.Name), 2);
+                        log.MovedFolder(from, final);
+                        result.Moved++;
+                    }
+                    catch (Exception e)
+                    {
+                        string missing = FileOps.MissingRoot(source);
+                        result.Notes.Add($"{d.Name} stayed where it was: " + (missing != null ? $"{missing} isn't connected." : e.Message));
+                        if (missing != null) break;
+                    }
+                }
+            }
+            catch (Exception e) { result.Notes.Add("Couldn't make the Old folders folder: " + e.Message); }
+            finally { log.Close(); }
+            if (result.Moved == 0)
+            {
+                if (madeRoot) FileOps.RemoveIfEmpty(oldRoot);
+                if (newLog)
+                {
+                    try { FileOps.MoveNoReplace(log.Path, Path.Combine(source, Path.GetFileName(log.Path).Replace(RunLog.Prefix, RunLog.UndonePrefix))); } catch { }
+                    result.Log = null;
+                }
+            }
+            return result;
         }
 
         /// <summary>True for the names of the folders Tidy sorts into (Images, Documents, Duplicates...).</summary>
@@ -158,7 +271,7 @@ namespace Tidy.Core
         public static List<FileItem> NestedFiles(string folder, Action<string> status, Func<bool> cancelled, bool destinationInside)
         {
             var files = Scanner.AllFiles(folder, 0, null, n => status?.Invoke($"Looking at files, including subfolders… {n} files"), cancelled,
-                destinationInside ? (Func<string, bool>)IsTypeFolderName : null);
+                n => IsOldFoldersName(n) || (destinationInside && IsTypeFolderName(n)));
             files.Sort((a, b) =>
             {
                 int da = a.RelativePath.IndexOf('\\') >= 0 ? 1 : 0, db = b.RelativePath.IndexOf('\\') >= 0 ? 1 : 0;

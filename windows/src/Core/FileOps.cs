@@ -86,6 +86,37 @@ namespace Tidy.Core
         }
 
         /// <summary>
+        /// Move a whole folder (with everything in it) by renaming it. Never replaces anything: if the name
+        /// is taken the folder becomes "name (n)", counting from firstNumber. Never copies: it only works
+        /// within one drive. Windows itself refuses if anything inside is open in another app.
+        /// </summary>
+        public static string MoveFolderNoReplace(string src, string dest, int firstNumber)
+        {
+            if (!IsFolder(src)) throw MoveException.SourceMissing();
+            string candidate = dest;
+            int n = firstNumber;
+            for (int i = 0; i < 1000; i++)
+            {
+                if (!Exists(candidate))
+                {
+                    if (Native.MoveFileExW(src, candidate, 0)) return candidate;
+                    int err = Marshal.GetLastWin32Error();
+                    if (err != Native.ERROR_ALREADY_EXISTS && err != Native.ERROR_FILE_EXISTS)
+                    {
+                        if (err == Native.ERROR_NOT_SAME_DEVICE) throw MoveException.OtherDisk();
+                        if ((err == Native.ERROR_FILE_NOT_FOUND || err == Native.ERROR_PATH_NOT_FOUND) && !Exists(src)) throw MoveException.SourceMissing();
+                        if (err == Native.ERROR_ACCESS_DENIED || err == 32)
+                            throw new MoveException("Windows didn't allow it. A file inside may be open in another app.");
+                        throw new MoveException(Native.Win32Message(err));
+                    }
+                }
+                candidate = $"{dest} ({n})";
+                n++;
+            }
+            throw new MoveException("Couldn't find a free name for it.");
+        }
+
+        /// <summary>
         /// Like MoveNoReplace, but when the target is on another drive and allowCopy is true, copies the
         /// file there, checks the copy is identical byte for byte, and only then removes the original.
         /// If anything goes wrong the original stays and the half-made copy is removed.

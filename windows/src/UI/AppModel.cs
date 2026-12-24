@@ -189,8 +189,12 @@ namespace Tidy.UI
 
         const string AccessHelp = "Check that it's still there and that your Windows account is allowed to open it.";
 
+        /// <summary>Lets the tests answer the "Move files out of subfolders?" question.</summary>
+        public Func<string, string, bool> ConfirmOverride;
+
         bool Confirm(string title, string text)
         {
+            if (ConfirmOverride != null) return ConfirmOverride(title, text);
             var r = Owner != null
                 ? MessageBox.Show(Owner, text, title, MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel)
                 : MessageBox.Show(text, title, MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel);
@@ -370,10 +374,10 @@ namespace Tidy.UI
         {
             if (!CanMove) return;
             var jobs = SortState.Jobs.Where(j => j.Moves.Count > 0).ToList();
-            if (IncludeSubSort && jobs.Any(j => j.Plan.NestedCount > 0) &&
+            if (IncludeSubSort && jobs.Any(j => j.Plan.NestedCount > 0 || j.Plan.OldFolders > 0) &&
                 !Confirm("Move files out of subfolders?",
                     "Include Subfolder Contents is on, so files inside subfolders will move out into the type folders (Images, Documents…). " +
-                    "Projects or albums kept together in a subfolder will be split up. Undo puts everything back.\n\nPress OK to move."))
+                    "Projects or albums kept together in a subfolder will be split up. Afterwards the original subfolders, even empty ones, are moved into a folder called Old folders. Undo puts everything back.\n\nPress OK to move."))
                 return;
             if (SortOutput != null && !FileOps.IsFolder(SortOutput)) { SetStatus($"Can't find the output folder {Fmt.Name(SortOutput)}. If it's on a drive, plug it in, or clear it.", true); return; }
             var gone = jobs.Select(j => FileOps.MissingRoot(j.Source)).FirstOrDefault(x => x != null);
@@ -397,6 +401,7 @@ namespace Tidy.UI
             Func<SortJob, List<PlannedMove>> pick = j => again ? j.Outcome.Retry.Concat(j.Outcome.Remaining).ToList() : j.Moves;
             int total = jobs.Sum(j => pick(j).Count);
             string output = SortOutput;
+            var queued = SortFolders.ToList();
             moving = true;
             SortState = new SortState { Kind = SortKind.Working, Jobs = all };
             SortStatus = new StatusLine("Moving…");
@@ -420,6 +425,7 @@ namespace Tidy.UI
                     var o = Planner.Perform(moves, j.Source, (done, _) => r.Send($"{(jobs.Count > 1 ? name + ": " : "")}moving {offset + done} of {total}", (offset + done) / (double)total),
                         true, output ?? null);
                     if (again && j.Outcome != null) j.Outcome.Absorb(o); else j.Outcome = o;
+                    MoveOldFolders(j, queued, output);
                     before += moves.Count;
                     if (o.Interrupted) stop = true;
                 }
@@ -431,6 +437,20 @@ namespace Tidy.UI
                 SortState = new SortState { Kind = SortKind.Done, Jobs = all };
                 SortStatus = new StatusLine("");
             });
+        }
+
+        /// <summary>With Include Subfolder Contents on: once the files are sorted, the original subfolders go into "Old folders".</summary>
+        static void MoveOldFolders(SortJob j, List<string> queued, string output)
+        {
+            var o = j.Outcome;
+            if (!j.Plan.IncludeSubfolders || o == null || o.Interrupted) return;
+            var keep = queued.Where(f => !FileOps.PathComparer.Equals(f, j.Source)).ToList();
+            if (output != null) keep.Add(output);
+            var r = Planner.MoveOldFolders(j.Source, FileOps.PathComparer.Equals(j.Root, j.Source),
+                o.Retry.Concat(o.Remaining).Select(m => m.From), keep, o.Logs.LastOrDefault());
+            if (r.Log != null && !o.Logs.Contains(r.Log)) o.Logs.Add(r.Log);
+            o.OldFolders += r.Moved;
+            o.OldFolderNotes = r.Notes;
         }
 
         public bool SortHasPending => SortState.Kind == SortKind.Done && SortState.Jobs.Any(j => j.Outcome != null && j.Outcome.HasPending);
@@ -464,7 +484,7 @@ namespace Tidy.UI
                 foreach (var log in logs)
                 {
                     var r = RunLog.Undo(log);
-                    total.Back += r.Back; total.Renamed += r.Renamed; total.Missing += r.Missing; total.Failed += r.Failed;
+                    total.Back += r.Back; total.Renamed += r.Renamed; total.Missing += r.Missing; total.Failed += r.Failed; total.Folders += r.Folders; total.FoldersLeft += r.FoldersLeft;
                 }
                 return total;
             }, r =>
@@ -480,6 +500,8 @@ namespace Tidy.UI
             if (r.Renamed > 0) parts.Add($"{Fmt.Plural(r.Renamed, "file")} had their old spot taken, so they got \"(1)\" added to the name.");
             if (r.Missing > 0) parts.Add($"{Fmt.Plural(r.Missing, "file")} had been moved or deleted since, so they were skipped.");
             if (r.Failed > 0) parts.Add($"{Fmt.Plural(r.Failed, "file")} couldn't be moved back.");
+            if (r.Folders > 0) parts.Insert(0, $"{Fmt.Plural(r.Folders, "old folder")} put back.");
+            if (r.FoldersLeft > 0) parts.Add($"{Fmt.Plural(r.FoldersLeft, "old folder")} couldn't be put back (moved, deleted or in use).");
             return parts.Count == 0 ? "Everything is where it was before." : string.Join(" ", parts);
         }
 
@@ -763,7 +785,7 @@ namespace Tidy.UI
                 foreach (var log in logs)
                 {
                     var r = RunLog.Undo(log);
-                    total.Back += r.Back; total.Renamed += r.Renamed; total.Missing += r.Missing; total.Failed += r.Failed;
+                    total.Back += r.Back; total.Renamed += r.Renamed; total.Missing += r.Missing; total.Failed += r.Failed; total.Folders += r.Folders; total.FoldersLeft += r.FoldersLeft;
                 }
                 return total;
             }, r =>

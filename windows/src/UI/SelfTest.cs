@@ -35,6 +35,12 @@ namespace Tidy.UI
             Test("Include Subfolder Contents on: every nested file is sorted flat by type, once, and Undo puts them back", () => SubfoldersOn(work));
             Test("nested files with the same name are numbered, true copies are numbered and flagged", () => SubfoldersClashes(work));
             Test("nested sorting keeps each queued folder separate and looks into a source's own type folders", () => SubfoldersSeparate(work));
+            Test("Old folders: original subfolders (even empty) move into Old folders, type folders stay, a clash becomes (2), and Undo puts everything back", () => OldFoldersRoundTrip(work));
+            Test("Old folders with an output folder: they go in the original folder, nothing is copied, a queued folder is left alone", () => OldFoldersOutput(work));
+            Test("Old folders leaves a folder alone when it still holds a file that wasn't moved", () => OldFoldersPending(work));
+            Test("Old folders: a folder with an open file stays and is listed, the rest move, and Undo works", () => OldFoldersLocked(work));
+            Test("Old folders: nothing to move makes no folder and no log", () => OldFoldersNothing(work));
+            Test("update details: the changes file is read, skipped versions are all listed, and a missing list gives a plain message", () => UpdateDetails());
             Test("each folder is sorted inside itself and nothing is mixed between folders", () => InPlaceSeparate(work));
             Test("with an output folder, Undo also removes the folders Tidy made there", () => OutputUndo(work));
             Test("Check Duplicates with subfolders off only looks at files directly in each folder", () => CompareFlat(work));
@@ -397,6 +403,136 @@ namespace Tidy.UI
             SameFiles(before, Snapshot(d), false);
             RunLog.Undo(RunLog.Latest(d));
             SameFiles(before, Snapshot(d), true);
+        }
+
+        static void OldFoldersRoundTrip(string work)
+        {
+            var d = Dir(work, "oldA");
+            Put(d, "a.jpg", "a");
+            Put(d, @"Trip\b.jpg", "b");
+            Put(d, @"Trip\Sub\c.txt", "c");
+            Directory.CreateDirectory(Path.Combine(d, "Empty", "Deeper"));
+            Put(d, @"Images\mine.jpg", "my own Images folder");
+            Put(d, @"Old folders\Trip\old.txt", "from an earlier sort");
+            Put(d, @".hidden\x.txt", "hidden folder");
+            var before = Snapshot(d);
+            var plan = Planner.PlanSort(d, null, null, true, true);
+            Check(plan.Moves.Count == 3, "planned " + plan.Moves.Count + ": " + string.Join(", ", plan.Moves.Select(m => m.File.RelativePath)));
+            Check(!plan.Moves.Any(m => m.File.RelativePath.StartsWith("Old folders", StringComparison.OrdinalIgnoreCase)), "Old folders is never looked into");
+            Check(plan.OldFolders == 2, "two folders will move (Trip, Empty), got " + plan.OldFolders);
+            var outcome = Planner.Perform(plan.Moves, d);
+            Check(outcome.Failed.Count == 0, "failures: " + string.Join("; ", outcome.Failed));
+            var r = Planner.MoveOldFolders(d, true, null, null, outcome.Logs.LastOrDefault());
+            Check(r.Moved == 2 && r.Notes.Count == 0, $"moved {r.Moved} folders, notes: " + string.Join("; ", r.Notes));
+            Check(Directory.Exists(Path.Combine(d, "Old folders", "Trip (2)", "Sub")), "Trip became Trip (2) because Old folders already had a Trip");
+            Check(File.Exists(Path.Combine(d, "Old folders", "Trip", "old.txt")), "the earlier Trip in Old folders was not touched");
+            Check(Directory.Exists(Path.Combine(d, "Old folders", "Empty", "Deeper")), "an empty folder moved too, with its nesting");
+            Check(!Directory.Exists(Path.Combine(d, "Trip")) && !Directory.Exists(Path.Combine(d, "Empty")), "the originals are gone from the top");
+            Check(File.Exists(Path.Combine(d, "Images", "mine.jpg")) && File.Exists(Path.Combine(d, "Images", "a.jpg")) && File.Exists(Path.Combine(d, "Documents", "c.txt")), "Tidy's own folders stayed and hold the sorted files");
+            Check(File.Exists(Path.Combine(d, ".hidden", "x.txt")), "a hidden folder was left alone");
+            var again = Planner.PlanSort(d, null, null, true, true);
+            Check(again.Moves.Count == 0 && again.OldFolders == 0, $"sorting again finds nothing ({again.Moves.Count} files, {again.OldFolders} folders)");
+            var u = RunLog.Undo(RunLog.Latest(d));
+            Check(u.Folders == 2 && u.FoldersLeft == 0 && u.Back == 3 && u.Failed == 0, $"undo: folders {u.Folders}, left {u.FoldersLeft}, files {u.Back}, failed {u.Failed}");
+            Check(Directory.Exists(Path.Combine(d, "Trip", "Sub")) && Directory.Exists(Path.Combine(d, "Empty", "Deeper")), "undo put the folders back");
+            Check(!Directory.Exists(Path.Combine(d, "Old folders", "Trip (2)")) && File.Exists(Path.Combine(d, "Old folders", "Trip", "old.txt")), "undo left the earlier Old folders content alone");
+            SameFiles(before, Snapshot(d), true);
+        }
+
+        static void OldFoldersOutput(string work)
+        {
+            var s = Dir(work, @"oldB\src");
+            var o = Dir(work, @"oldB\out");
+            Put(s, @"Trip\b.jpg", "b");
+            Put(s, @"Images\mine.jpg", "mine");
+            Directory.CreateDirectory(Path.Combine(s, "Empty"));
+            Put(s, @"Keep\Inner\q.txt", "queued folder inside");
+            var before = Snapshot(s);
+            var plan = Planner.PlanSort(s, null, null, true, false);
+            Check(plan.OldFolders == 4, "four folders to move, got " + plan.OldFolders);
+            string dest = Planner.FreeFolderName(o, Planner.SafeFolderName(s), new HashSet<string>());
+            var outcome = Planner.Perform(Planner.Retarget(plan, dest), s, null, true, o);
+            Check(outcome.Failed.Count == 0, "failures: " + string.Join("; ", outcome.Failed));
+            var queuedInside = Path.Combine(s, "Keep", "Inner");
+            var r = Planner.MoveOldFolders(s, false, null, new[] { queuedInside, o }, outcome.Logs.LastOrDefault());
+            Check(r.Moved == 3, "Trip, Images (a normal folder when there is an output folder) and Empty moved, got " + r.Moved);
+            Check(Directory.Exists(Path.Combine(s, "Keep", "Inner")), "a folder holding another queued folder stays");
+            Check(Directory.Exists(Path.Combine(s, "Old folders", "Images")) && Directory.Exists(Path.Combine(s, "Old folders", "Trip")) && Directory.Exists(Path.Combine(s, "Old folders", "Empty")), "the old folders are in the original folder");
+            Check(!Directory.Exists(Path.Combine(dest, "Old folders")) && Directory.GetDirectories(dest).All(x => Planner.IsTypeFolderName(Path.GetFileName(x))), "the output folder holds only sorted files");
+            var u = RunLog.Undo(RunLog.Latest(s));
+            Check(u.Folders == 3 && u.Failed == 0, $"undo: folders {u.Folders}, failed {u.Failed}");
+            Check(Directory.GetDirectories(o).Length == 0 && !Directory.Exists(Path.Combine(s, "Old folders")), "undo removed what Tidy made");
+            SameFiles(before, Snapshot(s), true);
+        }
+
+        static void OldFoldersPending(string work)
+        {
+            var d = Dir(work, "oldC");
+            Put(d, @"Trip\b.jpg", "b");
+            Put(d, @"Other\c.jpg", "c");
+            var pending = new[] { Path.Combine(d, "Trip", "b.jpg") };
+            var r = Planner.MoveOldFolders(d, true, pending, null, null);
+            Check(r.Moved == 1 && Directory.Exists(Path.Combine(d, "Old folders", "Other")), "only Other moved, got " + r.Moved);
+            Check(File.Exists(pending[0]), "the folder with the waiting file is exactly where it was");
+            RunLog.Undo(r.Log);
+            Check(File.Exists(Path.Combine(d, "Other", "c.jpg")), "undo put Other back");
+        }
+
+        static void OldFoldersLocked(string work)
+        {
+            var d = Dir(work, "oldD");
+            Put(d, @"Locked\x.txt", "x");
+            Put(d, @"Free\y.txt", "y");
+            FileStream hold = new FileStream(Path.Combine(d, "Locked", "x.txt"), FileMode.Open, FileAccess.Read, FileShare.None);
+            Planner.OldFoldersResult r;
+            try { r = Planner.MoveOldFolders(d, true, null, null, null); }
+            finally { hold.Dispose(); }
+            Check(r.Moved == 1 && Directory.Exists(Path.Combine(d, "Old folders", "Free")), "the free folder moved, got " + r.Moved);
+            Check(r.Notes.Count == 1 && r.Notes[0].StartsWith("Locked stayed where it was"), "the open one is listed: " + string.Join("; ", r.Notes));
+            Check(File.Exists(Path.Combine(d, "Locked", "x.txt")), "the folder with the open file is untouched");
+            var u = RunLog.Undo(r.Log);
+            Check(u.Folders == 1 && Directory.Exists(Path.Combine(d, "Free")) && !Directory.Exists(Path.Combine(d, "Old folders")), "undo put Free back and removed the empty Old folders");
+        }
+
+        static void OldFoldersNothing(string work)
+        {
+            var d = Dir(work, "oldE");
+            Put(d, "a.jpg", "a");
+            Directory.CreateDirectory(Path.Combine(d, "Images"));
+            var r = Planner.MoveOldFolders(d, true, null, null, null);
+            Check(r.Moved == 0 && r.Log == null && r.Notes.Count == 0, "nothing to do");
+            Check(!Directory.Exists(Path.Combine(d, "Old folders")) && RunLog.Latest(d) == null, "no Old folders and no log were made");
+        }
+
+        static void UpdateDetails()
+        {
+            string text = "## 1.7.0\n- Seven\n- Seven b\n## 1.6.0\r\n- Six\nnot a change\n## 1.5.0\n- Five\n## junk\n- ignored\n## 1.4.0\n- Four\n";
+            var all = Updater.ParseChangelog(text);
+            Check(all.Count == 4 && all[0].Lines.Count == 2 && all[1].Lines.SequenceEqual(new[] { "Six" }), "read " + all.Count + " versions");
+            var skipped = Updater.ChangesBetween(all, new Version(1, 4, 0), new Version(1, 7, 0));
+            Check(skipped.Select(e => e.Version.ToString()).SequenceEqual(new[] { "1.7.0", "1.6.0", "1.5.0" }), "skipped versions are all listed, newest first: " + string.Join(",", skipped.Select(e => e.Version)));
+            Check(Updater.ChangesBetween(all, new Version(1, 7, 0), new Version(1, 7, 0)).Count == 0, "nothing when you have the newest");
+            Check(Updater.ParseChangelog("").Count == 0 && Updater.ParseChangelog(null).Count == 0, "empty text gives no versions");
+            var embedded = Updater.ParseChangelog(Updater.EmbeddedNotes());
+            Check(embedded.Count >= 5 && embedded.All(e => e.Lines.Count > 0), "the list inside Tidy.exe has " + embedded.Count + " versions");
+            Check(embedded.Any(e => e.Version == Updater.Current), "the list covers the version that is running (" + Updater.Current + ")");
+            string old = Updater.NotesUrlFormat;
+            try
+            {
+                using (var gh = new FakeGitHub())
+                {
+                    Updater.NotesUrlFormat = gh.Base + "raw/{0}/CHANGELOG.txt";
+                    string asked = null;
+                    gh.Handler = path => { asked = path; return Tuple.Create(200, Utf8(text)); };
+                    var got = Updater.ParseChangelog(Updater.FetchNotes(new ReleaseInfo { Tag = "v1.7.0" }));
+                    Check(asked == "/raw/v1.7.0/CHANGELOG.txt" && got.Count == 4, "the list is fetched for the release's own tag: " + asked);
+                    gh.Handler = path => Tuple.Create(404, Utf8("no"));
+                    string msg = null;
+                    try { Updater.FetchNotes(new ReleaseInfo { Tag = "v1.7.0" }); } catch (UpdateException e) { msg = e.Message; }
+                    Check(msg != null && msg.Contains("404"), "a missing list gives a plain message: " + msg);
+                }
+            }
+            finally { Updater.NotesUrlFormat = old; }
         }
 
         static void SubfoldersSeparate(string work)
