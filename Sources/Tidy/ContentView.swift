@@ -4,7 +4,7 @@ import TidyCore
 
 struct ContentView: View {
     @EnvironmentObject var model: AppModel
-    @State private var dropTargeted = false
+    @StateObject private var drop = Held(false)
 
     var body: some View {
         VStack(spacing: 0) {
@@ -27,7 +27,7 @@ struct ContentView: View {
         .foregroundColor(Theme.ink)
         .frame(minWidth: 820, minHeight: 560)
         .overlay {
-            if dropTargeted {
+            if drop.value {
                 RoundedRectangle(cornerRadius: 14)
                     .stroke(Theme.blue, style: StrokeStyle(lineWidth: 3, dash: [10, 6]))
                     .background(RoundedRectangle(cornerRadius: 14).fill(Theme.blue.opacity(0.10)))
@@ -37,7 +37,7 @@ struct ContentView: View {
                     .allowsHitTesting(false)
             }
         }
-        .onDrop(of: [UTType.fileURL], isTargeted: $dropTargeted) { providers in
+        .onDrop(of: [UTType.fileURL], isTargeted: $drop.value) { providers in
             loadURLs(providers) { model.handleDrop($0) }
             return true
         }

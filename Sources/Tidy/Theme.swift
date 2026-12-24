@@ -36,6 +36,12 @@ extension Color {
     }
 }
 
+/// A value a view keeps for itself. Used in place of @State, which in newer SDKs only builds with the full Xcode.
+final class Held<Value>: ObservableObject {
+    @Published var value: Value
+    init(_ value: Value) { self.value = value }
+}
+
 enum Fmt {
     static func size(_ bytes: Int64) -> String {
         let b = Double(bytes)
