@@ -1,4 +1,4 @@
-import Foundation
+@_exported import Foundation
 
 // The few parts of Apple's XCTest that Tidy's safety tests use, for Macs that have only the free
 // Command Line Tools (XCTest itself comes with the full Xcode). See scripts/test-without-xcode.sh.

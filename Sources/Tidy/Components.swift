@@ -8,7 +8,7 @@ struct Pill: View {
     var body: some View {
         Text(text)
             .font(.system(size: 12, weight: .medium))
-            .foregroundColor(fg)
+            .foregroundColor(fg).lineLimit(1).truncationMode(.middle)
             .padding(.horizontal, 9).padding(.vertical, 2)
             .background(Capsule().fill(bg))
     }

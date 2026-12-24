@@ -48,10 +48,9 @@ struct FileTile: View {
         ZStack {
             RoundedRectangle(cornerRadius: 7).fill(color.opacity(0.18))
             if let image = picture.value {
-                Image(nsImage: image)
-                    .resizable()
-                    .aspectRatio(contentMode: .fill)
-                    .frame(maxWidth: .infinity, maxHeight: height)
+                // Laid over an empty area so a wide picture can't push the card wider than its column.
+                Color.clear
+                    .overlay(Image(nsImage: image).resizable().aspectRatio(contentMode: .fill))
                     .clipped()
             } else {
                 Text(Fmt.ext(url.lastPathComponent))
