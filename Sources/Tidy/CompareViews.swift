@@ -8,13 +8,13 @@ struct CompareContent: View {
         switch model.compareState {
         case .empty:
             EmptyMessage(title: "Drop one or more folders here",
-                         detail: "Add one folder to find copies anywhere inside it, including its subfolders. Add several to also find copies shared between them. Tidy finds files that are exactly the same, even with different names. You choose which copy to keep. The extra copies go into a Duplicates folder. Nothing is deleted.")
+                         detail: "Press + or drop folders here. Add one to find copies inside it, or several to also find copies shared between them. Include Subfolder Contents (bottom left) decides whether subfolders are searched. Tidy finds files that are exactly the same, even with different names. You choose which copy to keep. Pick a destination on any drive, or the extras go into a Duplicates folder. Nothing is deleted.")
         case .working:
             Working(text: model.compareStatus.text)
         case .results(let plan):
             CompareResults(plan: plan)
-        case .done(let folders, let moved, let failed, let destination):
-            CompareDone(folders: folders, moved: moved, failed: failed, destination: destination)
+        case .done(let run):
+            CompareDone(run: run)
         case .message(let title, let body):
             EmptyMessage(title: title, detail: body)
         }
@@ -114,7 +114,7 @@ struct CopyCard: View {
             Text(copy.name).font(.system(size: 13, weight: .medium)).foregroundColor(Theme.ink).lineLimit(2)
             HStack(spacing: 6) {
                 Circle().fill(Theme.folderColor(copy.root)).frame(width: 8, height: 8)
-                Text(folderName + (sub.isEmpty ? "" : " / " + sub)).lineLimit(1)
+                Text(folderName + (sub.isEmpty ? "" : " / " + sub.replacingOccurrences(of: "/", with: " / "))).lineLimit(1)
             }
             .font(.system(size: 12)).foregroundColor(Theme.mute)
             Text(Fmt.date(copy.modified)).font(.system(size: 12)).foregroundColor(Theme.mute)
@@ -140,17 +140,19 @@ struct CopyCard: View {
 }
 
 struct CompareDone: View {
-    let folders: [URL]
-    let moved: [DoneMove]
-    let failed: Int
-    let destination: URL?
+    let run: CompareRun
     @EnvironmentObject var model: AppModel
+    private var folders: [URL] { run.plan.folders }
 
     var body: some View {
+        let moved = run.moved, destination = run.destination
         VStack(alignment: .leading, spacing: 16) {
             OkBar(title: "Done. Moved \(moved.count) extra \(moved.count == 1 ? "copy" : "copies") to \(destination?.lastPathComponent ?? "Duplicates")",
-                  subtitle: (failed > 0 ? "\(failed) couldn't be moved and stayed put. " : "") + "Nothing was deleted. One copy of every file stayed where it was.") {
-                Button("Undo") { model.undoCompare() }
+                  subtitle: (run.pendingCount > 0 ? "\(run.pendingCount) couldn't be moved and stayed put. " : "") + "Nothing was deleted. One copy of every file stayed where it was.") {
+                Button("Undo") { model.undoCompare() }.disabled(model.busy)
+            }
+            if run.pendingCount > 0 {
+                PendingBox(missing: run.interrupted ? run.missing : nil, moved: moved.count, left: run.pendingCount, failed: run.failed) { model.continueExtras() }
             }
             if let destination, !moved.isEmpty {
                 FolderSection(title: destination.lastPathComponent,

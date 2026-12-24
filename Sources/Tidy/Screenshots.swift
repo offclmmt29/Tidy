@@ -4,117 +4,396 @@ import AVFoundation
 import TidyCore
 
 /// Only used when Tidy is started with `--screenshots <folder>` (by the build on GitHub):
-/// makes a pretend folder of sample files, walks through the app, and saves pictures of
-/// each screen so changes can be previewed before they're released. Never runs otherwise.
+/// makes a pretend folder of sample files, walks through the app, checks that each button did
+/// what it should, and saves pictures of each screen. Never runs otherwise.
 @MainActor
 enum Screenshots {
-    static func run(into out: URL) async {
+    private static var log: URL?
+    private static var passed = 0, failed = 0
+
+    private static func note(_ text: String) {
+        print(text)
+        guard let log else { return }
+        let old = (try? String(contentsOf: log, encoding: .utf8)) ?? ""
+        try? (old + text + "\n").write(to: log, atomically: true, encoding: .utf8)
+    }
+    private static func expect(_ ok: Bool, _ what: String) {
+        if ok { passed += 1 } else { failed += 1 }
+        note((ok ? "CHECK ok: " : "CHECK FAIL: ") + what)
+    }
+    private static func there(_ url: URL, _ rel: String) -> Bool { FileOps.exists(url.appendingPathComponent(rel)) }
+    /// Every file under a folder, leaving out Tidy's own logs and Finder's files.
+    private static func files(_ folder: URL) -> [String] {
+        let all = FileManager.default.enumerator(atPath: folder.path)?.compactMap { $0 as? String } ?? []
+        return all.filter { !($0 as NSString).lastPathComponent.hasPrefix(".") && !FileOps.isFolder(folder.appendingPathComponent($0)) }.sorted()
+    }
+    private static func names(_ folder: URL) -> [String] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).filter { !$0.hasPrefix(".") }.sorted()
+    }
+
+    static func run(into out: URL, dmg: URL?) async {
         let fm = FileManager.default
         try? fm.createDirectory(at: out, withIntermediateDirectories: true)
+        log = out.appendingPathComponent("log.txt")
         let model = AppModel.shared
         let demo = fm.homeDirectoryForCurrentUser.appendingPathComponent("TidyDemo-\(Int(Date().timeIntervalSince1970))")
         makeDemoFiles(in: demo)
 
         await pause(1.5)
-        guard let window = NSApp.windows.first(where: { $0.isVisible }) else { NSApp.terminate(nil); return }
+        guard let window = NSApp.windows.first(where: { $0.isVisible }) else { note("CHECK FAIL: no window opened"); NSApp.terminate(nil); return }
         window.setContentSize(NSSize(width: 1000, height: 780))
         window.center()
         model.bringToFront()
 
         model.tab = .sort
-        model.sortState = .empty
         await pause(1)
         snap(window, out, "1-empty")
 
-        model.useFolder(demo.appendingPathComponent("Downloads"))
-        await idle(model)
-        await pause(3)
+        let downloads = demo.appendingPathComponent("Downloads")
+        model.addSortFolders([downloads])
+        await idle(model, 3)
         snap(window, out, "2-sort-preview")
-
-        model.showAllDuplicates = true
-        await pause(1)
-        snap(window, out, "2b-sort-preview-show-more")
-        model.showAllDuplicates = false
-
         model.compareSortDuplicates()
-        await idle(model)
-        await pause(3)
-        snap(window, out, "2c-compare-from-sort")
-
+        await idle(model, 2)
+        expect(model.tab == .dupes && results(model)?.sets.count == 7, "Compare in Check Duplicates shows the 7 originals with their copies")
+        snap(window, out, "3-compare-from-sort")
+        let beforeExtras = files(downloads)
         model.moveExtras()
-        await idle(model)
-        await pause(2)
-        snap(window, out, "2d-compare-from-sort-moved")
-
+        await idle(model, 1)
+        expect(names(downloads.appendingPathComponent("Duplicates")).count == 7, "Move extras put the 7 copies into Duplicates")
         model.tab = .sort
-        await idle(model)
-        await pause(3)
-        snap(window, out, "2e-sort-refreshed")
-
+        await idle(model, 1)
+        expect(model.sortJobs.first?.moves.contains { $0.isDuplicate } == false, "coming back to Sort Folder looks at the folder again")
         model.tab = .dupes
         model.undoCompare()
         await idle(model)
+        expect(files(downloads) == beforeExtras, "Undo in Check Duplicates put the copies back")
         model.tab = .sort
-        await idle(model)
-        await pause(2)
-
+        await idle(model, 1)
         model.viewMode = .list
         await pause(2)
-        snap(window, out, "3-sort-list")
+        snap(window, out, "4-sort-list")
         model.viewMode = .grid
-
         model.moveFiles()
-        await idle(model)
-        await pause(3)
-        snap(window, out, "4-sort-done")
-
-        model.compareSortDuplicates()
-        await idle(model)
-        await pause(3)
-        snap(window, out, "4b-compare-from-done")
+        await idle(model, 3)
+        snap(window, out, "5-sort-done")
 
         model.tab = .dupes
-        model.compareFolders = []
+        for f in model.compareFolders { model.removeCompareFolder(f) }
         model.addCompareFolders(["Photos", "Backup 2024", "Old phone"].map { demo.appendingPathComponent($0) })
         model.compare()
-        await idle(model)
-        await pause(3)
-        snap(window, out, "5-compare-results")
-
+        await idle(model, 3)
         let found = demo.appendingPathComponent("Duplicates Found")
-        try? FileManager.default.createDirectory(at: found, withIntermediateDirectories: true)
+        try? fm.createDirectory(at: found, withIntermediateDirectories: true)
         model.setDestination(found)
-        await pause(1.5)
-        snap(window, out, "5b-compare-destination")
-
+        await pause(1)
+        snap(window, out, "6-compare-results")
         model.moveExtras()
-        await idle(model)
-        await pause(3)
-        snap(window, out, "6-compare-done")
-
+        await idle(model, 2)
+        expect(names(found).count == 5, "extras went to the chosen destination")
+        snap(window, out, "7-compare-done")
         model.undoCompare()
         await idle(model)
-        await pause(1)
-        snap(window, out, "7-compare-undone")
+        expect(names(found).isEmpty, "Undo emptied the destination again")
         model.setDestination(nil)
 
-        for f in model.compareFolders where f.lastPathComponent != "Old phone" { model.removeCompareFolder(f) }
+        model.tab = .sort
+        model.addSortFolders([URL(fileURLWithPath: "/Applications")])
+        await pause(1)
+        expect(model.sortStatus.isError, "Applications is refused, with a message")
+        snap(window, out, "8-refuses-applications")
+
+        await sortChecks(model, window, out, demo)
+        await driveChecks(model, window, out, demo)
+        await duplicateChecks(model, window, out, demo)
+        if let dmg { await settingsChecks(out, demo, dmg) } else { note("no dmg given: Settings checks skipped") }
+        note("CHECKS: \(passed) passed, \(failed) failed")
+        try? fm.removeItem(at: demo)
+        NSApp.terminate(nil)
+    }
+
+    private static func results(_ model: AppModel) -> ComparePlan? { if case .results(let p) = model.compareState { return p } else { return nil } }
+    private static func isPreview(_ model: AppModel) -> Bool { if case .preview = model.sortState { return true } else { return false } }
+    private static func isEmpty(_ model: AppModel) -> Bool { if case .empty = model.sortState { return true } else { return false } }
+
+    private static func sortChecks(_ model: AppModel, _ window: NSWindow, _ out: URL, _ demo: URL) async {
+        let fm = FileManager.default
+        model.sortAnother()
+        expect(isEmpty(model) && model.sortFolders.isEmpty && model.sortOutput == nil, "Sort Another returns to the start screen")
+
+        let m1 = demo.appendingPathComponent("Multi1"), m2 = demo.appendingPathComponent("Multi2"), output = demo.appendingPathComponent("Sorted output")
+        try? fm.createDirectory(at: output, withIntermediateDirectories: true)
+        write(noise(300, seed: 21), m1, "pic.jpg"); write(noise(400, seed: 22), m1, "doc.pdf"); write(noise(500, seed: 23), m1, "Trip/deep.jpg")
+        write(noise(300, seed: 31), m2, "pic.jpg"); write(noise(600, seed: 32), m2, "song.mp3"); write(noise(700, seed: 33), m2, "x/y/sheet.xlsx")
+        let before1 = files(m1), before2 = files(m2)
+
+        model.addSortFolders([m1, m2])
+        await idle(model, 1)
+        expect(model.sortFolders.count == 2 && isPreview(model) && model.sortJobs.map(\.moves.count) == [2, 2], "two folders, two pills, only loose files planned")
+        expect(model.sortJobs.allSatisfy { $0.root.path == $0.source.path }, "default: each folder is sorted inside itself")
+        model.setIncludeSubfolders(true)
+        await idle(model, 1)
+        expect(model.includeSubSort && isPreview(model) && model.sortJobs.map(\.moves.count) == [3, 3], "subfolders on: the preview refreshes and includes nested files")
+        expect(model.sortJobs.allSatisfy { j in j.moves.allSatisfy { FileOps.isInside($0.to, j.source) } }, "folders stay separate")
+        snap(window, out, "10-two-folders-subfolders-on")
+        model.setIncludeSubfolders(false)
+        await idle(model)
+        expect(model.includeSubDupes && !model.includeSubSort && model.sortJobs.map(\.moves.count) == [2, 2], "the box is separate on each tab, and off goes back to loose files")
+
+        model.setSortOutput(output)
+        await idle(model, 1)
+        expect(model.sortJobs.map(\.root.lastPathComponent) == ["Multi1", "Multi2"] && model.sortJobs.allSatisfy { FileOps.isInside($0.root, output) }, "output folder: each folder gets its own subfolder")
+        model.setSortOutput(m1.appendingPathComponent("Trip"))
+        expect(model.sortOutput?.path == output.path && model.sortStatus.isError, "an output folder inside a chosen folder is refused")
+        model.moveFiles()
+        await idle(model, 1)
+        expect(model.sortIsDone && model.sortJobs.reduce(0) { $0 + ($1.outcome?.moved.count ?? 0) } == 4, "move finished: 4 files moved")
+        expect(there(output, "Multi1/Images/pic.jpg") && there(output, "Multi2/Images/pic.jpg") && there(m1, "Trip/deep.jpg") && there(m2, "x/y/sheet.xlsx"), "each folder's files are in its own subfolder, and subfolders were left alone")
+        snap(window, out, "11-output-done")
+        model.undoSort()
+        await idle(model)
+        expect(files(m1) == before1 && files(m2) == before2 && names(output).isEmpty, "Undo put every file back and removed the folders it made")
+
+        model.sortAnother()
+        model.addSortFolders([m1, m2])
+        await idle(model)
+        model.removeSortFolder(m1)
+        await idle(model)
+        expect(model.sortFolders.map(\.path) == [m2.path] && model.sortJobs.count == 1, "removing a pill takes the folder out")
+        model.moveFiles()
+        await idle(model)
+        expect(there(m2, "Images/pic.jpg") && there(m1, "pic.jpg"), "in place: type folders are inside their own folder only")
+        model.sortAnother()
+
+        let o1 = demo.appendingPathComponent("OldFolders1")
+        write(noise(300, seed: 41), o1, "a.jpg"); write(noise(400, seed: 42), o1, "Trip/b.jpg")
+        try? fm.createDirectory(at: o1.appendingPathComponent("Empty/Deeper"), withIntermediateDirectories: true)
+        let beforeOld = files(o1)
+        var asked = ""
+        model.confirmOverride = { _, text in asked = text; return false }
+        model.setIncludeSubfolders(true)
+        model.addSortFolders([o1])
+        await idle(model, 1)
+        expect(model.sortJobs.first?.plan.oldFolders == 2, "preview counts the two subfolders that will go into Old folders")
+        snap(window, out, "12-old-folders-preview")
+        model.moveFiles()
+        await idle(model)
+        expect(asked.contains("Old folders") && isPreview(model) && files(o1) == beforeOld, "it asks first, and Cancel moves nothing")
+        model.confirmOverride = { _, _ in true }
+        model.moveFiles()
+        await idle(model, 1)
+        expect(model.sortJobs.first?.outcome?.oldFolders == 2 && there(o1, "Images/a.jpg") && there(o1, "Images/b.jpg"), "files sorted, two old folders moved")
+        expect(there(o1, "Old folders/Trip") && there(o1, "Old folders/Empty/Deeper") && !there(o1, "Trip") && !there(o1, "Empty"), "the old folders, even the empty one, are inside Old folders")
+        snap(window, out, "13-old-folders-done")
+        model.undoSort()
+        await idle(model)
+        expect(files(o1) == beforeOld && there(o1, "Trip") && there(o1, "Empty/Deeper") && !there(o1, "Old folders"), "Undo put the old folders and the files back")
+        model.setIncludeSubfolders(false)
+        model.sortAnother()
+
+        // a locked file is skipped, and moves on Try again
+        let l = demo.appendingPathComponent("LockedOne")
+        write(noise(300, seed: 51), l, "locked.jpg"); write(noise(300, seed: 52), l, "free.jpg")
+        chflags(l.appendingPathComponent("locked.jpg").path, UInt32(UF_IMMUTABLE))
+        model.addSortFolders([l])
+        await idle(model)
+        model.moveFiles()
+        await idle(model, 1)
+        expect(there(l, "Images/free.jpg") && there(l, "locked.jpg") && model.sortJobs.first?.outcome?.retry.count == 1, "a locked file stays and is listed")
+        snap(window, out, "14-locked-file")
+        chflags(l.appendingPathComponent("locked.jpg").path, 0)
+        model.continueSort()
+        await idle(model)
+        expect(there(l, "Images/locked.jpg") && model.sortJobs.first?.outcome?.hasPending == false, "Try again moved it once unlocked")
+        model.undoSort()
+        await idle(model)
+        expect(names(l) == ["free.jpg", "locked.jpg"], "Undo took back both goes")
+        model.sortAnother()
+    }
+
+    /// A real second drive (a disk image), pulled out and plugged back in.
+    private static func driveChecks(_ model: AppModel, _ window: NSWindow, _ out: URL, _ demo: URL) async {
+        func hdiutil(_ args: [String]) async -> Bool { await Task.detached { Updater.tool("/usr/bin/hdiutil", args) == 0 }.value }
+        let name = "TidyArchive", image = demo.appendingPathComponent("drive.dmg"), drive = URL(fileURLWithPath: "/Volumes/\(name)")
+        guard await hdiutil(["create", "-size", "30m", "-fs", "APFS", "-volname", name, image.path]), await hdiutil(["attach", image.path, "-nobrowse"]) else {
+            expect(false, "couldn't make a second drive to test with"); return
+        }
+        let src = demo.appendingPathComponent("ToArchive"), target = drive.appendingPathComponent("Sorted")
+        try? FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+        for i in 1...4 { write(noise(3000, seed: UInt64(60 + i)), src, "photo \(i).jpg") }
+        let before = files(src)
+        model.addSortFolders([src])
+        await idle(model)
+        model.setSortOutput(target)
+        await idle(model, 1)
+        var asked = false
+        model.confirmOverride = { _, _ in asked = true; return true }
+        model.moveFiles()
+        await idle(model, 1)
+        expect(!asked && files(target).count == 4 && files(src).isEmpty, "sorting to another drive starts right away and moves everything")
+        snap(window, out, "15-other-drive-done")
+        _ = await hdiutil(["detach", drive.path, "-force"])
+        model.undoSort()
+        await pause(1)
+        expect(model.sortStatus.text.contains("Connect \(name)") && files(src).isEmpty, "Undo with the drive unplugged asks to connect it")
+        snap(window, out, "16-undo-needs-drive")
+        _ = await hdiutil(["attach", image.path, "-nobrowse"])
+        model.undoSort()
+        await idle(model)
+        expect(files(src) == before && names(target).isEmpty, "plugged back in, Undo copies everything home")
+
+        // a drive that is too small
+        model.sortAnother()
+        write(Data(count: 60_000_000), demo.appendingPathComponent("TooBig"), "huge.mov")
+        model.addSortFolders([demo.appendingPathComponent("TooBig")])
+        await idle(model)
+        model.setSortOutput(target)
+        await idle(model)
+        model.moveFiles()
+        await idle(model)
+        expect(model.sortStatus.text.contains("Not enough room on \(name)") && there(demo, "TooBig/huge.mov"), "not enough room: nothing moves, and it says so")
+        snap(window, out, "17-not-enough-room")
+        model.sortAnother()
+        model.confirmOverride = nil
+        _ = await hdiutil(["detach", drive.path, "-force"])
+    }
+
+    private static func duplicateChecks(_ model: AppModel, _ window: NSWindow, _ out: URL, _ demo: URL) async {
+        model.tab = .dupes
+        for f in model.compareFolders { model.removeCompareFolder(f) }
+        let d1 = demo.appendingPathComponent("Dup1")
+        for n in ["a.bin", "b.bin", "sub/c.bin"] { write(noise(900, seed: 71), d1, n) }
+        model.addCompareFolders([d1])
         model.compare()
         await idle(model)
-        await pause(3)
-        snap(window, out, "8-compare-one-folder")
+        expect(model.includeSubDupes && results(model)?.sets.first?.copies.count == 3, "Check Duplicates starts with subfolders on: three copies")
+        model.setIncludeSubfolders(false)
+        await idle(model)
+        expect(!model.includeSubDupes && !model.includeSubSort && results(model)?.sets.first?.copies.count == 2, "subfolders off: the results refresh to two")
+        model.setIncludeSubfolders(true)
+        await idle(model)
+        let many = (1...9).map { demo.appendingPathComponent("Holiday photos from the long trip \($0)") }
+        for f in many { try? FileManager.default.createDirectory(at: f, withIntermediateDirectories: true) }
+        model.addCompareFolders(many)
+        await pause(1)
+        let fit = Pills.fit(model.compareFolders, in: 700)
+        expect(model.compareFolders.count == 10 && fit > 0 && fit < 10, "ten folders: \(fit) pills fit, the rest go behind +N more")
+        snap(window, out, "18-many-pills")
+        for f in many + [d1] { model.removeCompareFolder(f) }
+        expect(model.compareFolders.isEmpty, "pills can be removed again")
+        model.tab = .sort
+        await pause(0.5)
+    }
 
-        NSApp.terminate(nil)
+    /// The Settings window and the whole update, against a pretend GitHub and a copy of this app.
+    private static func settingsChecks(_ out: URL, _ demo: URL, _ dmg: URL) async {
+        guard let data = try? Data(contentsOf: dmg) else { expect(false, "couldn't read \(dmg.path)"); return }
+        let real = Updater.running
+        let copy = demo.appendingPathComponent("Apps/Tidy.app")
+        try? FileManager.default.createDirectory(at: copy.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? FileManager.default.copyItem(at: Bundle.main.bundleURL, to: copy)
+        pretendGitHub(data, real)
+        let s = SettingsModel.shared
+        s.testTarget = copy
+        s.downloads = demo.appendingPathComponent("UpdateDownloads")
+        SettingsWindow.open()
+        await pause(1)
+        guard let window = SettingsWindow.shared.window else { expect(false, "the gear didn't open Settings"); return }
+        expect(window.isVisible && s.stage == .idle && s.actionLabel == "Check for updates", "Settings opens, and nothing was checked yet")
+        SettingsWindow.open()
+        expect(SettingsWindow.shared.window === window, "opening Settings again doesn't make a second window")
+        await s.action()
+        expect(s.stage == .upToDate, "the same version on GitHub says up to date")
+        await s.toggleDetails()
+        await pause(0.7)
+        expect(s.detailsLabel == "Hide what's new" && s.entries?.map(\.version) == [real] && (s.entries?.first?.lines.count ?? 0) > 0, "What's new lists the changes of this version, \(real)")
+        snap(window, out, "20-settings-whats-new")
+        await s.toggleDetails()
+
+        let good = FakeGitHub.handler
+        FakeGitHub.handler = { _ in (500, Data()) }
+        await s.action()
+        await pause(0.5)
+        expect(s.stage == .failed && s.message.contains("500") && s.actionLabel == "Try again", "a GitHub error gives a plain message and Try again")
+        snap(window, out, "21-settings-error")
+        FakeGitHub.handler = good
+
+        Updater.currentOverride = Version(1, 0, 0) // pretend an older Tidy is running
+        await s.action()
+        expect(s.stage == .available && s.actionLabel == "Install update" && s.actionEnabled(busy: false), "a newer version shows Install update")
+        expect(!s.actionEnabled(busy: true), "Install update is off while Tidy is moving files")
+        await s.toggleDetails()
+        await pause(0.7)
+        let versions = s.entries?.map(\.version) ?? []
+        expect(versions.first == real && versions.contains(Version(1, 3, 0)), "See details lists every version since the one you have: \(versions)")
+        snap(window, out, "22-settings-details")
+        await s.toggleDetails()
+        let untouched = !FileOps.exists(copy.deletingLastPathComponent().appendingPathComponent(".Tidy-update-old"))
+        expect(untouched, "nothing was installed just by finding the update")
+        await s.action()
+        expect(s.installFinished && s.stage == .idle, "download, check and install finished \(s.message)")
+        expect(Updater.version(of: copy) == real && there(copy.deletingLastPathComponent(), ".Tidy-update-old/Contents/Info.plist"), "the new app is in place and the old one was set aside")
+        Updater.cleanupOld(copy)
+        let left = (try? FileManager.default.contentsOfDirectory(atPath: copy.deletingLastPathComponent().path)) ?? []
+        expect(left == ["Tidy.app"], "the old one is removed afterwards")
+        expect(((try? FileManager.default.contentsOfDirectory(atPath: s.downloads.path)) ?? []).isEmpty, "the downloaded copy is cleaned up")
+        SettingsWindow.close()
+        await pause(0.5)
+        expect(SettingsWindow.shared.window == nil, "Settings closes")
+    }
+
+    private static func pretendGitHub(_ dmg: Data, _ version: Version) {
+        Updater.testProtocol = FakeGitHub.self
+        let notes = Updater.embeddedNotes()
+        let json = "[" + FakeGitHub.releaseJSON(tag: "v\(version)", url: Updater.trustedPrefix + "v\(version)/Tidy.dmg", size: dmg.count) + "]"
+        FakeGitHub.handler = { url in
+            if url.path.hasSuffix("/releases") { return (200, Data(json.utf8)) }
+            if url.path.hasSuffix(".txt") { return (200, Data(notes.utf8)) }
+            return (200, dmg)
+        }
+    }
+
+    /// Used by the build with `--updatetest <log>`: a throwaway older copy of Tidy updates itself for real,
+    /// closes and reopens. With `--dmg` GitHub is pretend; without it, this is the real one.
+    static func updateForReal(log file: URL, dmg: URL?) async {
+        log = file
+        note("started as \(Updater.running) at \(Bundle.main.bundleURL.path)")
+        if let dmg, let data = try? Data(contentsOf: dmg), let v = CommandLine.arguments.last.flatMap({ Version($0) }) { pretendGitHub(data, v) }
+        let s = SettingsModel.shared
+        s.reopenArguments = ["--reopened", file.path]
+        SettingsWindow.open()
+        await pause(1)
+        for _ in 0..<4 {
+            await s.action()
+            if s.stage != .failed { break }
+            note("check: \(s.message)")
+            await pause(15)
+        }
+        note("check: \(s.stage) \(s.release?.version.description ?? "-")")
+        if s.stage == .available { await s.action() }
+        note("still open: \(s.stage) \(s.message)") // only reached when it didn't install
+        await pause(1)
+        exit(s.installFinished ? 0 : 1)
+    }
+
+    static func reopened(log file: URL) async {
+        log = file
+        await pause(4)
+        let windows = NSApp.windows.filter { $0.isVisible && $0.title == "Tidy" }.count
+        let left = (try? FileManager.default.contentsOfDirectory(atPath: Bundle.main.bundleURL.deletingLastPathComponent().path)) ?? []
+        note("REOPENED version=\(Updater.running) windows=\(windows) folder=\(left.sorted().joined(separator: ","))")
     }
 
     static func pause(_ seconds: Double) async {
         try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
     }
 
-    static func idle(_ model: AppModel) async {
+    /// Wait for Tidy to finish, then `after` more seconds for previews to load.
+    static func idle(_ model: AppModel, _ after: Double = 0.2) async {
         await pause(0.3)
         var waited = 0.0
         while model.busy && waited < 120 { await pause(0.2); waited += 0.2 }
+        await pause(after)
     }
 
     static func snap(_ window: NSWindow, _ out: URL, _ name: String) {
@@ -124,12 +403,6 @@ enum Screenshots {
             view.cacheDisplay(in: view.bounds, to: rep)
             try? rep.representation(using: .png, properties: [:])?.write(to: out.appendingPathComponent("\(name).png"))
         }
-        // A second picture taken the way the screen shows it, in case the first misses anything.
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-        p.arguments = ["-x", "-o", "-l\(window.windowNumber)", out.appendingPathComponent("\(name)-screen.png").path]
-        try? p.run()
-        p.waitUntilExit()
     }
 
     // MARK: Sample files

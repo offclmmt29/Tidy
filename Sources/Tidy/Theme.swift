@@ -9,6 +9,7 @@ enum Theme {
     static let ink = Color(hex: "#f2f2f4")
     static let mute = Color(hex: "#a1a1a6")
     static let line = Color(hex: "#3a3a3c")
+    static let button = Color(hex: "#3a3a3e")
     static let blue = Color(hex: "#3d8bff")
     static let green = Color(hex: "#1f9d55")
     static let greenText = Color(hex: "#5fd38d")

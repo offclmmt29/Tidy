@@ -62,7 +62,9 @@ public enum Updater {
     public static let assetName = "Tidy.dmg"
     public static let bundleID = "app.tidy.mac"
 
-    public static var current: Version { currentOverride ?? version(of: Bundle.main.bundleURL) ?? Version(0, 0, 0) }
+    /// The version that is running, read once, before an update can replace the file.
+    public static let running = version(of: Bundle.main.bundleURL) ?? Version(0, 0, 0)
+    public static var current: Version { currentOverride ?? running }
 
     /// The version and identifier written inside an app. Read from the file, never cached.
     static func info(of app: URL) -> (id: String?, version: String?) {
@@ -280,7 +282,7 @@ public enum Updater {
     }
 
     @discardableResult
-    static func tool(_ path: String, _ args: [String]) -> Int32 {
+    public static func tool(_ path: String, _ args: [String]) -> Int32 {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: path)
         p.arguments = args
