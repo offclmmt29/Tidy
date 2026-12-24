@@ -23,6 +23,23 @@ namespace Tidy.UI
             i = Array.IndexOf(args, "--sleep"); // used by the tests: stays running for a few seconds, does nothing
             if (i >= 0) { System.Threading.Thread.Sleep(i + 1 < args.Length && int.TryParse(args[i + 1], out int ms) ? ms : 5000); return 0; }
 
+            // Used after publishing: finds and downloads the newest release from the real GitHub, without signing in or installing it.
+            i = Array.IndexOf(args, "--updatecheck");
+            if (i >= 0 && i + 1 < args.Length)
+            {
+                string folder = Path.Combine(Path.GetTempPath(), "TidyUpdateCheck");
+                try
+                {
+                    var r = Tidy.Core.Updater.CheckOnline();
+                    if (r == null) throw new Exception("no release with a Tidy.exe was found");
+                    string file = Tidy.Core.Updater.Download(r, folder, null);
+                    File.WriteAllText(args[i + 1], $"REAL UPDATE OK: running {Tidy.Core.Updater.Current}, found {r.Version}, downloaded and verified {new FileInfo(file).Length} bytes from {r.DownloadUrl}, checksum listed: {r.Sha256 != null}");
+                    File.Delete(file);
+                    return 0;
+                }
+                catch (Exception e) { File.WriteAllText(args[i + 1], "REAL UPDATE FAILED: " + e.Message); return 1; }
+            }
+
             string shots = null;
             i = Array.IndexOf(args, "--screenshots");
             if (i >= 0 && i + 1 < args.Length)
