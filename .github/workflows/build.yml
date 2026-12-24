@@ -5,6 +5,7 @@ on:
     branches: ["**"]
     paths-ignore: ["README.md", "VERSION", "windows/**", ".github/workflows/windows.yml"]
   pull_request:
+    paths-ignore: ["README.md", "VERSION", "windows/**", ".github/workflows/windows.yml"]
   release:
     types: [published]
   workflow_dispatch:
@@ -14,7 +15,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -24,36 +25,32 @@ jobs:
         run: |
           if [ "${{ github.event_name }}" = "release" ]; then
             V="${{ github.event.release.tag_name }}"; V="${V#v}"
-          elif [ "${{ github.ref }}" = "refs/heads/main" ] && [ "${{ github.event_name }}" = "push" ]; then
-            V="$(cat VERSION)"
           else
-            V="0.0.${{ github.run_number }}"
+            V="$(cat VERSION)"
           fi
           echo "version=$V" >> "$GITHUB_OUTPUT"
 
       - name: Safety tests
-        run: swift test
+        run: swift test 2>&1 | grep -v "^\[" | tail -150; exit ${PIPESTATUS[0]}
 
       - name: Build Tidy.app and Tidy.dmg
         run: scripts/build-app.sh "${{ steps.v.outputs.version }}" "${{ github.run_number }}"
 
-      - name: Take screenshots
-        continue-on-error: true
-        run: |
-          mkdir -p dist/screenshots
-          dist/Tidy.app/Contents/MacOS/Tidy --screenshots "$PWD/dist/screenshots" &
-          PID=$!
-          for i in $(seq 1 180); do kill -0 $PID 2>/dev/null || break; sleep 1; done
-          kill $PID 2>/dev/null || true
-          ls -la dist/screenshots
+      - name: Check the window (walks through every button and takes pictures)
+        run: scripts/check-window.sh
+
+      - name: Update an older copy for real (replace itself and reopen)
+        run: scripts/check-update.sh "${{ steps.v.outputs.version }}" "$PWD/dist/Tidy.dmg"
 
       - name: Print screenshots (so Claude can check them)
+        if: always()
         continue-on-error: true
         run: |
           cd dist/screenshots
           for f in *.png; do
+            sips -Z 1000 "$f" --out "/tmp/$f" > /dev/null
             echo "=====BEGIN $f"
-            base64 -i "$f" -b 4000
+            base64 -i "/tmp/$f" -b 4000
             echo "=====END $f"
           done
 
@@ -73,10 +70,18 @@ jobs:
           TAG="v${{ steps.v.outputs.version }}"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/Tidy.dmg --clobber
+            # The Windows build may have published this version first, saying there is no Mac version yet.
+            if gh release view "$TAG" --json body --jq .body | grep -q "Mac version of this update is not out yet"; then
+              gh release edit "$TAG" --notes "Windows: download **Tidy.exe**. Mac: download **Tidy.dmg**, open it and drag Tidy onto Applications. First time on a Mac only: open Tidy, click Done, then go to System Settings > Privacy & Security and click Open Anyway."
+            fi
           else
             gh release create "$TAG" dist/Tidy.dmg --target "${{ github.sha }}" --title "Tidy ${{ steps.v.outputs.version }}" \
               --notes "Download **Tidy.dmg** below. First time only: open Tidy, click Done, then go to System Settings > Privacy & Security and click Open Anyway."
           fi
+
+      - name: Update from the real GitHub (after publishing)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: scripts/check-update.sh "${{ steps.v.outputs.version }}"
 
       - name: Attach Tidy.dmg to the release
         if: github.event_name == 'release'

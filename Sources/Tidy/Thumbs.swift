@@ -41,17 +41,16 @@ final class Thumbs: @unchecked Sendable {
 struct FileTile: View {
     let url: URL
     var height: CGFloat = 112
-    @State private var image: NSImage?
+    @StateObject private var picture = Held<NSImage?>(nil)
 
     var body: some View {
         let color = Theme.color(forFile: url.lastPathComponent)
         ZStack {
             RoundedRectangle(cornerRadius: 7).fill(color.opacity(0.18))
-            if let image {
-                Image(nsImage: image)
-                    .resizable()
-                    .aspectRatio(contentMode: .fill)
-                    .frame(maxWidth: .infinity, maxHeight: height)
+            if let image = picture.value {
+                // Laid over an empty area so a wide picture can't push the card wider than its column.
+                Color.clear
+                    .overlay(Image(nsImage: image).resizable().aspectRatio(contentMode: .fill))
                     .clipped()
             } else {
                 Text(Fmt.ext(url.lastPathComponent))
@@ -66,8 +65,8 @@ struct FileTile: View {
         .frame(maxWidth: .infinity)
         .clipShape(RoundedRectangle(cornerRadius: 7))
         .task(id: url.path) {
-            image = Thumbs.shared.cached(url)
-            if image == nil { image = await Thumbs.shared.image(for: url, side: max(height, 120) * 1.6) }
+            picture.value = Thumbs.shared.cached(url)
+            if picture.value == nil { picture.value = await Thumbs.shared.image(for: url, side: max(height, 120) * 1.6) }
         }
     }
 }
