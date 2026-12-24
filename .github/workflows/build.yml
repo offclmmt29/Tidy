@@ -37,28 +37,10 @@ jobs:
         run: scripts/build-app.sh "${{ steps.v.outputs.version }}" "${{ github.run_number }}"
 
       - name: Check the window (walks through every button and takes pictures)
-        run: |
-          mkdir -p dist/screenshots
-          dist/Tidy.app/Contents/MacOS/Tidy --screenshots "$PWD/dist/screenshots" --dmg "$PWD/dist/Tidy.dmg" > /dev/null 2> dist/screenshots/stderr.txt &
-          PID=$!
-          for i in $(seq 1 240); do kill -0 $PID 2>/dev/null || break; sleep 1; done
-          kill $PID 2>/dev/null || true
-          cat dist/screenshots/log.txt
-          tail -20 dist/screenshots/stderr.txt
-          grep -q "CHECKS: [0-9]* passed, 0 failed" dist/screenshots/log.txt
+        run: scripts/check-window.sh
 
       - name: Update an older copy for real (replace itself and reopen)
-        run: |
-          DIR="$RUNNER_TEMP/update-test"; LOG="$RUNNER_TEMP/update.log"; V="${{ steps.v.outputs.version }}"
-          mkdir -p "$DIR" && ditto dist/Tidy.app "$DIR/Tidy.app"
-          plutil -replace CFBundleShortVersionString -string 1.0.0 "$DIR/Tidy.app/Contents/Info.plist"
-          codesign --force --deep --sign - "$DIR/Tidy.app"
-          "$DIR/Tidy.app/Contents/MacOS/Tidy" --updatetest "$LOG" --dmg "$PWD/dist/Tidy.dmg" "$V" || true
-          for i in $(seq 1 40); do grep -q REOPENED "$LOG" && break; sleep 1; done
-          cat "$LOG"
-          pkill -f "$DIR/Tidy.app" || true
-          codesign --verify --deep --strict "$DIR/Tidy.app"
-          grep -q "REOPENED version=$V windows=1 folder=Tidy.app$" "$LOG"
+        run: scripts/check-update.sh "${{ steps.v.outputs.version }}" "$PWD/dist/Tidy.dmg"
 
       - name: Print screenshots (so Claude can check them)
         if: always()
@@ -99,16 +81,7 @@ jobs:
 
       - name: Update from the real GitHub (after publishing)
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        run: |
-          DIR="$RUNNER_TEMP/real-update"; LOG="$RUNNER_TEMP/real-update.log"; V="${{ steps.v.outputs.version }}"
-          mkdir -p "$DIR" && ditto dist/Tidy.app "$DIR/Tidy.app"
-          plutil -replace CFBundleShortVersionString -string 1.0.0 "$DIR/Tidy.app/Contents/Info.plist"
-          codesign --force --deep --sign - "$DIR/Tidy.app"
-          "$DIR/Tidy.app/Contents/MacOS/Tidy" --updatetest "$LOG" || true
-          for i in $(seq 1 40); do grep -q REOPENED "$LOG" && break; sleep 1; done
-          cat "$LOG"
-          pkill -f "$DIR/Tidy.app" || true
-          grep -q "REOPENED version=$V windows=1 folder=Tidy.app$" "$LOG"
+        run: scripts/check-update.sh "${{ steps.v.outputs.version }}"
 
       - name: Attach Tidy.dmg to the release
         if: github.event_name == 'release'
