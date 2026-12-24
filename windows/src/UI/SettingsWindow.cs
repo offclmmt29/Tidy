@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -31,6 +32,13 @@ namespace Tidy.UI
         public bool DryRunInstall;
         /// <summary>True while Tidy is moving files. Tests can replace it.</summary>
         public Func<bool> IsBusy;
+        /// <summary>Which list is open under the buttons: what an update brings, or what the installed version brought.</summary>
+        public enum Details { None, Update, Installed }
+        public Details DetailsOpen { get; private set; }
+        public List<ChangeEntry> DetailEntries { get; private set; }
+        public string DetailsMessage { get; private set; } = "";
+        bool detailsLoading;
+        Button detailsButton;
         public bool InstallFinished { get; private set; }
         public string InstalledPath { get; private set; }
 
@@ -68,6 +76,7 @@ namespace Tidy.UI
         {
             Current = stage;
             Message = message;
+            if (stage != Stage.Idle && stage != Stage.UpToDate && stage != Stage.Available) DetailsOpen = Details.None;
             Render();
         }
 
@@ -76,6 +85,7 @@ namespace Tidy.UI
         public async Task CheckAsync()
         {
             if (Current == Stage.Checking || Current == Stage.Downloading || Current == Stage.Installing) return;
+            DetailsOpen = Details.None; DetailEntries = null;
             Set(Stage.Checking);
             try
             {
@@ -145,6 +155,40 @@ namespace Tidy.UI
             }
         }
 
+        /// <summary>"See details" next to Install update: what is new in this version and in every one skipped. Reads the list from GitHub when clicked.</summary>
+        public async Task ToggleUpdateDetailsAsync()
+        {
+            if (Current != Stage.Available || Release == null) return;
+            if (DetailsOpen == Details.Update) { DetailsOpen = Details.None; Render(); return; }
+            DetailsOpen = Details.Update; DetailEntries = null; DetailsMessage = ""; detailsLoading = true;
+            Render();
+            var rel = Release;
+            try
+            {
+                string text = await Task.Run(() => Updater.FetchNotes(rel));
+                var entries = Updater.ChangesBetween(Updater.ParseChangelog(text), Updater.Current, rel.Version);
+                if (entries.Count == 0) DetailsMessage = "No list of changes was published for this version. You can read about it on the GitHub release page.";
+                DetailEntries = entries;
+            }
+            catch (UpdateException e) { DetailsMessage = "Couldn't load the list of changes. " + e.Message; DetailEntries = new List<ChangeEntry>(); }
+            catch (Exception e) { App.Log("update details: " + e); DetailsMessage = "Couldn't load the list of changes."; DetailEntries = new List<ChangeEntry>(); }
+            detailsLoading = false;
+            if (DetailsOpen == Details.Update) Render();
+        }
+
+        /// <summary>"What's new": what the installed version brought. Read from inside Tidy, so it works offline.</summary>
+        public void ToggleInstalledDetails()
+        {
+            if (Current != Stage.Idle && Current != Stage.UpToDate) return;
+            if (DetailsOpen == Details.Installed) { DetailsOpen = Details.None; Render(); return; }
+            DetailsOpen = Details.Installed;
+            var all = Updater.ParseChangelog(Updater.EmbeddedNotes());
+            DetailEntries = all.Where(e => e.Version == Updater.Current).ToList();
+            DetailsMessage = DetailEntries.Count == 0 ? "No list of changes came with this version." : "";
+            detailsLoading = false;
+            Render();
+        }
+
         public void Refresh() { Render(); }
 
         /// <summary>For tests: install to a different file than the running exe.</summary>
@@ -197,6 +241,12 @@ namespace Tidy.UI
                     break;
             }
 
+            Button details = null;
+            if (Current == Stage.Available)
+                details = Ui.Button(DetailsOpen == Details.Update ? "Hide details" : "See details", () => { var _ = ToggleUpdateDetailsAsync(); });
+            else if (Current == Stage.Idle || Current == Stage.UpToDate)
+                details = Ui.Button(DetailsOpen == Details.Installed ? "Hide what's new" : "What's new", ToggleInstalledDetails);
+            detailsButton = details;
             Button primary;
             if (Current == Stage.Available || (Current == Stage.Downloading) || Current == Stage.Installing)
             {
@@ -209,7 +259,13 @@ namespace Tidy.UI
             primary.Padding = new Thickness(16, 7, 16, 7);
             primary.HorizontalAlignment = HorizontalAlignment.Left;
             action = primary;
-            inner.Add(primary);
+            if (details != null)
+            {
+                details.Padding = new Thickness(16, 7, 16, 7);
+                inner.Add(Ui.Row(8, primary, details));
+                if (DetailsOpen != Details.None) inner.Add(DetailsPanel());
+            }
+            else inner.Add(primary);
             card.Child = Ui.Column(10, inner.ToArray());
 
             var close = Ui.Button("Close", Close, enabled: Current != Stage.Installing);
@@ -217,6 +273,30 @@ namespace Tidy.UI
             close.HorizontalAlignment = HorizontalAlignment.Right;
             body.Child = Ui.Column(14, Ui.Text("Settings", 20, Theme.Ink, FontWeights.Bold), card, close);
         }
+
+        /// <summary>The list of changes, one block per version.</summary>
+        FrameworkElement DetailsPanel()
+        {
+            var items = new List<UIElement>();
+            if (detailsLoading) items.Add(Ui.Row(10, Ui.Spinner(14), Ui.Text("Loading the list of changes…", 13, Theme.Mute)));
+            else if (DetailEntries != null)
+            {
+                foreach (var e in DetailEntries)
+                {
+                    items.Add(Ui.Text("Tidy " + e.Version, 13.5, Theme.Ink, FontWeights.SemiBold));
+                    foreach (var line in e.Lines)
+                        items.Add(Ui.Text("•  " + line, 12.5, Theme.Ink, wrap: true));
+                }
+                if (DetailsMessage.Length > 0) items.Add(Ui.Text(DetailsMessage, 12.5, Theme.Mute, wrap: true));
+            }
+            var scroll = new ScrollViewer { MaxHeight = 280, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = Ui.Column(6, items.ToArray()) };
+            return new Border { BorderBrush = Theme.Brush(Theme.Line), BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(0, 10, 4, 0), Child = scroll };
+        }
+
+        /// <summary>The text of the open list, for the window checks.</summary>
+        public string DetailsText => DetailEntries == null ? "" : string.Join("\n", DetailEntries.SelectMany(e => new[] { "Tidy " + e.Version }.Concat(e.Lines))) + (DetailsMessage.Length > 0 ? "\n" + DetailsMessage : "");
+        public string DetailsLabel => detailsButton?.Content as string;
+        public void ClickDetails() { detailsButton?.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); }
 
         /// <summary>An icon with text beside it that wraps inside the card.</summary>
         static FrameworkElement IconLine(string glyph, Color color, string text)

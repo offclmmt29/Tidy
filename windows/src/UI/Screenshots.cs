@@ -195,6 +195,33 @@ namespace Tidy.UI
             Expect(model.SortState.Kind == SortKind.Preview && model.SortState.Jobs.Count == 1, "a new folder can be added after Sort Another");
             model.SortAnother();
 
+            // Old folders: with subfolders included, the original folders go into "Old folders", and Undo brings them back
+            string o1 = Path.Combine(demo, "OldFolders1");
+            Write(Noise(300, 41), o1, "a.jpg"); Write(Noise(400, 42), o1, @"Trip\b.jpg"); Directory.CreateDirectory(Path.Combine(o1, "Empty", "Deeper"));
+            var beforeOld = Files(o1);
+            string asked = null;
+            model.ConfirmOverride = (t, x) => { asked = x; return true; };
+            model.SortAnother();
+            model.SetIncludeSubfolders(true);
+            model.AddSortFolders(new[] { o1 });
+            await Idle(model);
+            Expect(model.SortState.Kind == SortKind.Preview && model.SortState.Jobs[0].Plan.OldFolders == 2, "preview counts the two subfolders that will go into Old folders");
+            Snap(window, outDir, "16-old-folders-preview");
+            model.MoveFiles();
+            await Idle(model);
+            Expect(asked != null && asked.Contains("Old folders"), "the question before moving mentions Old folders");
+            Expect(model.SortState.Kind == SortKind.Done && model.SortState.Jobs[0].Outcome.OldFolders == 2, "Done: two old folders moved");
+            Expect(File.Exists(Path.Combine(o1, "Images", "b.jpg")) && File.Exists(Path.Combine(o1, "Images", "a.jpg")), "the files were sorted");
+            Expect(Directory.Exists(Path.Combine(o1, "Old folders", "Trip")) && Directory.Exists(Path.Combine(o1, "Old folders", "Empty", "Deeper")), "the old folders, even the empty one, are inside Old folders with their nesting");
+            Expect(!Directory.Exists(Path.Combine(o1, "Trip")) && !Directory.Exists(Path.Combine(o1, "Empty")), "they are no longer mixed in with the sorted folders");
+            Snap(window, outDir, "17-old-folders-done");
+            model.UndoSort();
+            await Idle(model);
+            Expect(Files(o1).SequenceEqual(beforeOld) && Directory.Exists(Path.Combine(o1, "Trip")) && Directory.Exists(Path.Combine(o1, "Empty", "Deeper")) && !Directory.Exists(Path.Combine(o1, "Old folders")), "Undo put the old folders and the files back, and removed Old folders");
+            model.SetIncludeSubfolders(false);
+            model.SortAnother();
+            model.ConfirmOverride = null;
+
             // Check Duplicates: its own subfolder setting, on to begin with
             model.Tab = Tab.Dupes;
             model.CompareFolders.Clear();
@@ -285,7 +312,7 @@ namespace Tidy.UI
             Snap(window, outDir, "20-gear-on-sort");
 
             string real = Updater.CurrentExe;
-            string oldApi = Updater.ApiUrl, oldPrefix = Updater.TrustedPrefix;
+            string oldApi = Updater.ApiUrl, oldPrefix = Updater.TrustedPrefix, oldNotes = Updater.NotesUrlFormat;
             string installDir = Path.Combine(demo, "InstalledTidy");
             Directory.CreateDirectory(installDir);
             string target = Path.Combine(installDir, "Tidy.exe");
@@ -299,9 +326,11 @@ namespace Tidy.UI
                 {
                     Updater.ApiUrl = gh.Base + "releases";
                     Updater.TrustedPrefix = gh.Base;
+                    Updater.NotesUrlFormat = gh.Base + "notes/{0}";
                     string mode = "same";
                     gh.Handler = path =>
                     {
+                        if (path.Contains("/notes/")) return Tuple.Create(200, SelfTest.Utf8(mode == "nonotes" ? "nothing useful here" : Updater.EmbeddedNotes()));
                         if (path.EndsWith("/releases"))
                         {
                             if (mode == "error") return Tuple.Create(500, SelfTest.Utf8("boom"));
@@ -327,6 +356,13 @@ namespace Tidy.UI
                     Expect(sw.Current == SettingsWindow.Stage.UpToDate, "same version on GitHub says Tidy is up to date (stage " + sw.Current + ")");
                     await Pause(0.4);
                     Snap(sw, outDir, "22-settings-up-to-date");
+                    Expect(sw.DetailsLabel == "What's new", "up to date: a What's new button is next to Check for updates");
+                    sw.ClickDetails();
+                    Expect(sw.DetailsOpen == SettingsWindow.Details.Installed && sw.DetailEntries.Count == 1 && sw.DetailEntries[0].Version == Updater.Current && sw.DetailsText.Contains("Old folders"), "What's new lists the changes of the version you have: " + sw.DetailsText.Replace("\n", " | "));
+                    await Pause(0.4);
+                    Snap(sw, outDir, "22b-settings-whats-new");
+                    sw.ClickDetails();
+                    Expect(sw.DetailsOpen == SettingsWindow.Details.None, "What's new closes again");
 
                     mode = "error";
                     sw.ClickAction();
@@ -345,6 +381,22 @@ namespace Tidy.UI
                     await Pause(0.4);
                     Snap(sw, outDir, "24-settings-update-available");
                     Expect(new FileInfo(target).Length == targetLen && !File.Exists(target + ".old"), "nothing was installed just by finding the update");
+                    Expect(sw.DetailsLabel == "See details", "an available update has a See details button next to Install update");
+                    sw.ClickDetails();
+                    await WaitFor(() => sw.DetailEntries != null);
+                    Expect(sw.DetailsOpen == SettingsWindow.Details.Update && sw.DetailEntries.Count == 5 && sw.DetailEntries[0].Version == actual && sw.DetailEntries[4].Version == new Version(1, 3, 0), "See details lists every version from the one you have up to the new one (" + sw.DetailEntries.Count + " versions)");
+                    Expect(sw.DetailsText.Contains("Tidy 1.5.0") && sw.DetailsText.Contains("Old folders"), "skipped versions are included, in plain words");
+                    await Pause(0.4);
+                    Snap(sw, outDir, "24b-settings-details");
+                    Expect(new FileInfo(target).Length == targetLen, "reading the details installed nothing");
+                    sw.ClickDetails();
+                    Expect(sw.DetailsOpen == SettingsWindow.Details.None && sw.ActionLabel == "Install update" && sw.ActionEnabled, "Hide details closes the list and Install update is still there");
+                    mode = "nonotes";
+                    sw.ClickDetails();
+                    await WaitFor(() => sw.DetailEntries != null);
+                    Expect(sw.DetailEntries.Count == 0 && sw.DetailsText.Contains("No list of changes"), "a missing list gives a plain message, not an error: " + sw.DetailsText);
+                    sw.ClickDetails();
+                    mode = "same";
 
                     bool busy = true;
                     sw.IsBusy = () => busy;
@@ -374,6 +426,7 @@ namespace Tidy.UI
                 Updater.CurrentOverride = null;
                 Updater.ApiUrl = oldApi;
                 Updater.TrustedPrefix = oldPrefix;
+                Updater.NotesUrlFormat = oldNotes;
                 try { if (sw != null) { sw.DryRunInstall = true; sw.Close(); } } catch { }
             }
         }

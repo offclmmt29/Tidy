@@ -20,6 +20,13 @@ namespace Tidy.Core
         public string PageUrl;
     }
 
+    /// <summary>What changed in one version, in plain words (one line each).</summary>
+    public sealed class ChangeEntry
+    {
+        public Version Version;
+        public List<string> Lines = new List<string>();
+    }
+
     /// <summary>
     /// Finds a newer Tidy.exe on GitHub, downloads it, checks it, and swaps it in for the running
     /// one. Nothing here runs by itself: the Settings window calls it only when a button is clicked.
@@ -138,6 +145,65 @@ namespace Tidy.Core
                 return "GitHub answered with an error (" + (int)r.StatusCode + "). Try again in a little while.";
             }
             return "Couldn't reach GitHub. Check your internet connection and try again.";
+        }
+
+        // ---------- What changed ----------
+
+        /// <summary>Where the list of changes for a release is read from. {0} is the release's tag. Tests point it at a local server.</summary>
+        public static string NotesUrlFormat = "https://raw.githubusercontent.com/offclmmt29/Tidy/{0}/windows/CHANGELOG.txt";
+
+        /// <summary>Reads the changes file: "## 1.7.0" starts a version, each "- " line under it is one change.</summary>
+        public static List<ChangeEntry> ParseChangelog(string text)
+        {
+            var all = new List<ChangeEntry>();
+            if (string.IsNullOrEmpty(text)) return all;
+            ChangeEntry current = null;
+            foreach (var raw in text.Split('\n'))
+            {
+                string line = raw.Trim();
+                if (line.StartsWith("##"))
+                {
+                    current = TryParseVersion(line.Substring(2), out var v) ? new ChangeEntry { Version = v } : null;
+                    if (current != null) all.Add(current);
+                }
+                else if (current != null && line.StartsWith("- ") && line.Length > 2) current.Lines.Add(line.Substring(2).Trim());
+            }
+            return all;
+        }
+
+        /// <summary>The changes in every version after "after", up to and including "upTo", newest first (so skipped versions are all listed).</summary>
+        public static List<ChangeEntry> ChangesBetween(List<ChangeEntry> all, Version after, Version upTo) =>
+            all.Where(e => e.Version > after && e.Version <= upTo).OrderByDescending(e => e.Version).ToList();
+
+        /// <summary>The changes file that came inside this Tidy.exe (works without internet).</summary>
+        public static string EmbeddedNotes()
+        {
+            try
+            {
+                using (var s = typeof(Updater).Assembly.GetManifestResourceStream("Tidy.CHANGELOG.txt"))
+                {
+                    if (s == null) return "";
+                    using (var rd = new StreamReader(s, System.Text.Encoding.UTF8)) return rd.ReadToEnd();
+                }
+            }
+            catch { return ""; }
+        }
+
+        /// <summary>Downloads the list of changes as it was at this release. Only read as text, never run.</summary>
+        public static string FetchNotes(ReleaseInfo release)
+        {
+            var req = NewRequest(string.Format(NotesUrlFormat, release.Tag));
+            try
+            {
+                using (var resp = (HttpWebResponse)req.GetResponse())
+                using (var rd = new StreamReader(resp.GetResponseStream(), System.Text.Encoding.UTF8))
+                {
+                    var buf = new char[200000];
+                    int n = rd.ReadBlock(buf, 0, buf.Length);
+                    return new string(buf, 0, n);
+                }
+            }
+            catch (WebException e) { throw new UpdateException(Describe(e)); }
         }
 
         // ---------- Downloading and checking ----------

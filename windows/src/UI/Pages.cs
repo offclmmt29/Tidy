@@ -136,6 +136,8 @@ namespace Tidy.UI
                     blocks.Add(new Block(10, () => Ui.Text(plan.IncludeSubfolders ? "Nothing to sort in this folder or its subfolders." : "Nothing to sort in this folder.", 13, Theme.Mute)));
                     continue;
                 }
+                if (plan.IncludeSubfolders && plan.OldFolders > 0)
+                    blocks.Add(new Block(10, () => Ui.Text($"After the files are sorted, {Fmt.Plural(plan.OldFolders, "subfolder")} will move into a folder called Old folders. Undo puts them back.", 13, Theme.Mute)));
                 var jd = moves.Where(m => m.IsDuplicate).ToList();
                 if (jd.Count > 0) blocks.Add(new Block(14, () => DuplicatesNotice(jd.Select(d =>
                     plan.IncludeSubfolders ? $"{d.File.RelativePath}  ·  Copy of {FileOps.Relative(d.CopyOf, plan.Folder)}" : d.File.Name).ToList(), job)));
@@ -315,14 +317,18 @@ namespace Tidy.UI
             int moved = ran.Sum(j => j.Outcome.Moved.Count);
             int failed = ran.Sum(j => j.Outcome.Failed.Count);
             int notStarted = ran.Sum(j => j.Outcome.Remaining.Count);
+            int oldMoved = ran.Sum(j => j.Outcome.OldFolders);
+            var oldNotes = ran.SelectMany(j => j.Outcome.OldFolderNotes).ToList();
             var blocks = new List<Block>();
             string firstRoot = ran.Count > 0 ? ran[0].Root : null;
             string openTarget = Model.SortOutput ?? firstRoot;
             blocks.Add(new Block(16, () => Ui.OkBar($"Done. Moved {Fmt.Plural(moved, "file")}" + (multi ? $" from {ran.Count} folders" : ""),
-                (Model.SortOutput == null ? "Each folder was sorted inside itself. " : "Each folder went into its own subfolder of the output folder. ") + "Nothing was deleted.",
+                (Model.SortOutput == null ? "Each folder was sorted inside itself. " : "Each folder went into its own subfolder of the output folder. ") + (oldMoved > 0 ? $"{Fmt.Plural(oldMoved, "old folder")} moved into Old folders. " : "") + "Nothing was deleted.",
                 Ui.Button(multi || Model.SortOutput != null ? "Open output folder" : "Open in File Explorer", () => { if (openTarget != null) Shell.OpenFolder(openTarget); }),
                 Ui.Button("Undo", Model.UndoSort, enabled: !Model.Busy),
                 Ui.Button("Sort Another", Model.SortAnother, primary: true, enabled: !Model.Busy))));
+            if (oldNotes.Count > 0)
+                blocks.Add(new Block(14, () => Notice("Some folders stayed where they were", oldNotes.Take(20).ToList(), new Func<Button>[0])));
             if (Model.SortHasPending)
             {
                 var interrupted = ran.FirstOrDefault(j => j.Outcome.Interrupted);

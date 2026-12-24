@@ -23,6 +23,12 @@ namespace Tidy.Core
 
         public RunLog(string folder) : this(folder, DateTime.Now) { }
 
+        RunLog(string existing, FileStream append) { Path = existing; stream = append; }
+
+        /// <summary>Open a log that already exists and add to the end of it (the folder moves of a sort go in the sort's own log).</summary>
+        public static RunLog Append(string log) =>
+            new RunLog(log, new FileStream(log, FileMode.Append, FileAccess.Write, FileShare.Read));
+
         public RunLog(string folder, DateTime date)
         {
             string target = FileOps.FreeName(System.IO.Path.Combine(folder, $"{Prefix}{date.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture)}.jsonl"));
@@ -45,6 +51,8 @@ namespace Tidy.Core
 
         public void Made(string folder) => Write(new[] { ("made", folder) });
         public void Moved(string from, string to) => Write(new[] { ("from", from), ("to", to) });
+        /// <summary>A whole folder moved (into Old folders). Undone before the files, because it was written after them.</summary>
+        public void MovedFolder(string from, string to) => Write(new[] { ("dfrom", from), ("dto", to) });
 
         void Write((string key, string value)[] row)
         {
@@ -77,7 +85,8 @@ namespace Tidy.Core
 
         /// <summary>Drives (like "E:") that this log's files are on, or came from, that aren't connected right now.</summary>
         public static List<string> MissingRoots(string log) =>
-            Rows(log).SelectMany(r => new[] { r.TryGetValue("from", out var f) ? f : null, r.TryGetValue("to", out var t) ? t : null })
+            Rows(log).SelectMany(r => new[] { r.TryGetValue("from", out var f) ? f : null, r.TryGetValue("to", out var t) ? t : null,
+                    r.TryGetValue("dfrom", out var df) ? df : null, r.TryGetValue("dto", out var dt) ? dt : null })
                 .Where(p => p != null).Select(FileOps.MissingRoot).Where(r => r != null).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 
         public static int MoveCount(string log) => Rows(log).Count(r => r.ContainsKey("from"));
@@ -88,6 +97,8 @@ namespace Tidy.Core
             public int Renamed;  // put back with " (1)" because their old spot was taken
             public int Missing;  // no longer where Tidy put them (moved or binned since)
             public int Failed;
+            public int Folders;        // old folders put back
+            public int FoldersLeft;    // old folders that couldn't be put back (moved or deleted since, or in use)
         }
 
         /// <summary>
@@ -104,6 +115,18 @@ namespace Tidy.Core
             foreach (var row in rows)
             {
                 if (row.TryGetValue("made", out var m)) { made.Add(m); continue; }
+                if (row.TryGetValue("dfrom", out var dfrom) && row.TryGetValue("dto", out var dto))
+                {
+                    if (!FileOps.IsFolder(dto)) { result.FoldersLeft++; continue; }
+                    try
+                    {
+                        Directory.CreateDirectory(System.IO.Path.GetDirectoryName(dfrom));
+                        FileOps.MoveFolderNoReplace(dto, dfrom, 1); // never replaces a folder that is there now
+                        result.Folders++;
+                    }
+                    catch { result.FoldersLeft++; }
+                    continue;
+                }
                 if (!row.TryGetValue("from", out var from) || !row.TryGetValue("to", out var to)) continue;
                 if (!FileOps.Exists(to)) { result.Missing++; continue; }
                 try
