@@ -445,7 +445,8 @@ final class AppModel: ObservableObject {
             sortStatus = StatusLine(text: "Connect \(missing) to undo. Nothing was changed.", isError: true); return
         }
         sortStatus = StatusLine(text: "Putting files back…")
-        run({ _ in Self.undo(logs) }, then: { [weak self] r in
+        let found = logs
+        run({ _ in Self.undo(found) }, then: { [weak self] r in
             guard let self else { return }
             self.sortState = .message(title: "Put back \(Fmt.plural(r.back, "file"))", body: Self.undoDetail(r) + " Press Preview to look again.")
             self.sortStatus = StatusLine(text: "")
