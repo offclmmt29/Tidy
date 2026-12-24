@@ -198,7 +198,8 @@ namespace Tidy.Core
             var head = new byte[2];
             using (var s = File.OpenRead(path)) { if (s.Read(head, 0, 2) != 2 || head[0] != (byte)'M' || head[1] != (byte)'Z') throw new UpdateException("The download isn't a Windows program, so it was thrown away."); }
             var fv = FileVersionInfo.GetVersionInfo(path);
-            if (!TryParseVersion(fv.FileVersion, out var found) || found != release.Version)
+            // Windows stores four numbers ("1.6.0.0"); releases are named with the first three.
+            if (new Version(fv.FileMajorPart, fv.FileMinorPart, fv.FileBuildPart) != release.Version)
                 throw new UpdateException("The download says it is version " + (fv.FileVersion ?? "unknown") + ", not " + release.Version + ", so it was thrown away.");
         }
 
