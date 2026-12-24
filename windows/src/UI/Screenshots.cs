@@ -103,6 +103,7 @@ namespace Tidy.UI
                 Snap(window, outDir, "9-refuses-windows-folder");
 
                 await NewChecks(model, window, outDir, demo);
+                await SettingsChecks(model, window, outDir, demo);
                 App.Log($"CHECKS: {checksPassed} passed, {checksFailed} failed");
                 App.Log("screenshots finished");
             }
@@ -222,6 +223,159 @@ namespace Tidy.UI
             await Idle(model);
             Expect(model.CompareFolders.Count == 1, "pills can be removed again");
             model.Tab = Tab.Sort;
+        }
+
+        /// <summary>
+        /// Used by the build with "--updatetest": a throwaway copy of Tidy.exe updates itself for real from a pretend
+        /// GitHub inside this process, then closes and reopens. The build checks the file and the reopened window.
+        /// </summary>
+        public static async Task UpdateForReal(MainWindow window)
+        {
+            string log = Updater.CurrentExe + ".test.txt";
+            try
+            {
+                // Same program with a few extra bytes at the end, so the build can tell new from old.
+                var newer = File.ReadAllBytes(Updater.CurrentExe).Concat(new byte[] { 1, 2, 3, 4 }).ToArray();
+                Version actual = Updater.Current;
+                var gh = new SelfTest.FakeGitHub();
+                Updater.ApiUrl = gh.Base + "releases";
+                Updater.TrustedPrefix = gh.Base;
+                Updater.CurrentOverride = new Version(0, 0, 1);
+                gh.Handler = path => Tuple.Create(200, path.EndsWith("/releases")
+                    ? SelfTest.Utf8("[" + SelfTest.ReleaseJson("v" + actual, gh.Base + "dl/Tidy.exe", newer.Length) + "]")
+                    : newer);
+                var sw = window.OpenSettings();
+                await Pause(0.5);
+                sw.ClickAction();
+                await WaitFor(() => sw.Current != SettingsWindow.Stage.Checking);
+                File.AppendAllText(log, "after check: " + sw.Current + " " + sw.Message + Environment.NewLine);
+                sw.ClickAction();
+                await WaitFor(() => sw.Current == SettingsWindow.Stage.Failed);
+                File.AppendAllText(log, "still open: " + sw.Current + " " + sw.Message + Environment.NewLine);
+            }
+            catch (Exception e) { File.AppendAllText(log, "failed: " + e + Environment.NewLine); }
+            Application.Current.Shutdown(1);
+        }
+
+        static async Task WaitFor(Func<bool> done, double seconds = 30)
+        {
+            double waited = 0;
+            while (!done() && waited < seconds) { await Pause(0.2); waited += 0.2; }
+        }
+
+        /// <summary>The gear, the Settings window and the whole update flow, against a pretend GitHub on this PC.</summary>
+        static async Task SettingsChecks(AppModel model, MainWindow window, string outDir, string demo)
+        {
+            foreach (var tab in new[] { Tab.Sort, Tab.Dupes })
+            {
+                model.Tab = tab;
+                await Pause(0.5);
+                var gear = window.SettingsButton;
+                bool ok = false;
+                if (gear != null && gear.IsVisible)
+                {
+                    var pos = gear.TransformToAncestor(window).Transform(new Point(0, 0));
+                    var root = (FrameworkElement)window.Content;
+                    ok = pos.Y < 60 && pos.X + gear.ActualWidth > root.ActualWidth - 40 && pos.X + gear.ActualWidth <= root.ActualWidth;
+                }
+                Expect(ok, "the gear sits at the top right of the tabs row on " + (tab == Tab.Sort ? "Sort Folder" : "Check Duplicates"));
+            }
+            model.Tab = Tab.Sort;
+            await Pause(0.4);
+            Snap(window, outDir, "20-gear-on-sort");
+
+            string real = Updater.CurrentExe;
+            string oldApi = Updater.ApiUrl, oldPrefix = Updater.TrustedPrefix;
+            string installDir = Path.Combine(demo, "InstalledTidy");
+            Directory.CreateDirectory(installDir);
+            string target = Path.Combine(installDir, "Tidy.exe");
+            File.Copy(real, target, true);
+            long targetLen = new FileInfo(target).Length;
+            Version actual = Updater.Current;
+            SettingsWindow sw = null;
+            try
+            {
+                using (var gh = new SelfTest.FakeGitHub())
+                {
+                    Updater.ApiUrl = gh.Base + "releases";
+                    Updater.TrustedPrefix = gh.Base;
+                    string mode = "same";
+                    gh.Handler = path =>
+                    {
+                        if (path.EndsWith("/releases"))
+                        {
+                            if (mode == "error") return Tuple.Create(500, SelfTest.Utf8("boom"));
+                            // "same": GitHub's newest release is the version already installed; "newer": it is ahead of what is running.
+                            return Tuple.Create(200, SelfTest.Utf8("[" + SelfTest.ReleaseJson("v" + actual, gh.Base + "dl/Tidy.exe", new FileInfo(real).Length) + "]"));
+                        }
+                        return Tuple.Create(200, File.ReadAllBytes(real));
+                    };
+
+                    sw = window.OpenSettings();
+                    sw.UpdateFolder = () => Path.Combine(demo, "UpdateDownloads");
+                    sw.DryRunInstall = true;
+                    sw.SetInstallTarget(target);
+                    await Pause(0.8);
+                    Expect(sw.IsVisible && sw.Current == SettingsWindow.Stage.Idle && sw.ActionLabel == "Check for updates", "the gear opens Settings with a Check for updates button, and nothing was checked yet");
+                    Snap(sw, outDir, "21-settings");
+
+                    var again = window.OpenSettings();
+                    Expect(ReferenceEquals(again, sw), "clicking the gear again doesn't open a second Settings window");
+
+                    sw.ClickAction();
+                    await WaitFor(() => sw.Current != SettingsWindow.Stage.Checking);
+                    Expect(sw.Current == SettingsWindow.Stage.UpToDate, "same version on GitHub says Tidy is up to date (stage " + sw.Current + ")");
+                    await Pause(0.4);
+                    Snap(sw, outDir, "22-settings-up-to-date");
+
+                    mode = "error";
+                    sw.ClickAction();
+                    await WaitFor(() => sw.Current != SettingsWindow.Stage.Checking);
+                    Expect(sw.Current == SettingsWindow.Stage.Failed && sw.Message.Contains("500") && sw.ActionLabel == "Try again", "a GitHub error shows a plain message and Try again: " + sw.Message);
+                    await Pause(0.4);
+                    Snap(sw, outDir, "23-settings-error");
+
+                    // Pretend an older Tidy is running, so the release on the fake GitHub counts as newer.
+                    mode = "same";
+                    Updater.CurrentOverride = new Version(0, 0, 1);
+                    sw.Refresh();
+                    sw.ClickAction();
+                    await WaitFor(() => sw.Current != SettingsWindow.Stage.Checking);
+                    Expect(sw.Current == SettingsWindow.Stage.Available && sw.ActionLabel == "Install update" && sw.ActionEnabled, "a newer release shows an enabled Install update button (stage " + sw.Current + ")");
+                    await Pause(0.4);
+                    Snap(sw, outDir, "24-settings-update-available");
+                    Expect(new FileInfo(target).Length == targetLen && !File.Exists(target + ".old"), "nothing was installed just by finding the update");
+
+                    bool busy = true;
+                    sw.IsBusy = () => busy;
+                    sw.Refresh();
+                    Expect(!sw.ActionEnabled, "Install update is off while Tidy is moving files");
+                    await Pause(0.3);
+                    Snap(sw, outDir, "25-settings-busy");
+                    busy = false;
+                    sw.Refresh();
+                    Expect(sw.ActionEnabled, "Install update is back on when Tidy is idle");
+
+                    sw.ClickAction();
+                    Expect(sw.Current == SettingsWindow.Stage.Downloading, "clicking Install update starts the download");
+                    Snap(sw, outDir, "26-settings-downloading");
+                    await WaitFor(() => sw.InstallFinished || sw.Current == SettingsWindow.Stage.Failed, 60);
+                    Expect(sw.InstallFinished, "download, check and install finished (" + sw.Current + " " + sw.Message + ")");
+                    Expect(File.Exists(target) && File.Exists(target + ".old") && !File.Exists(target + ".new"), "the new Tidy.exe is in place and the old one is kept as Tidy.exe.old");
+                    Expect(!Directory.Exists(Path.Combine(demo, "UpdateDownloads")) || Directory.GetFiles(Path.Combine(demo, "UpdateDownloads")).Length == 0, "the downloaded copy is cleaned up");
+                }
+            }
+            catch (Exception e)
+            {
+                Expect(false, "settings checks crashed: " + e);
+            }
+            finally
+            {
+                Updater.CurrentOverride = null;
+                Updater.ApiUrl = oldApi;
+                Updater.TrustedPrefix = oldPrefix;
+                try { if (sw != null) { sw.DryRunInstall = true; sw.Close(); } } catch { }
+            }
         }
 
         static Task Pause(double seconds) => Task.Delay(TimeSpan.FromSeconds(seconds));

@@ -10,7 +10,7 @@
     <RootNamespace>Tidy</RootNamespace>
     <ApplicationIcon>Tidy.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>1.5.0</Version>
+    <Version>1.6.0</Version>
     <Product>Tidy</Product>
     <Company>Tidy</Company>
     <Copyright>Tidy</Copyright>
@@ -26,6 +26,7 @@
     <Reference Include="PresentationCore" />
     <Reference Include="WindowsBase" />
     <Reference Include="System.Xaml" />
+    <Reference Include="System.Web.Extensions" />
     <EmbeddedResource Include="Tidy.ico" LogicalName="Tidy.ico" />
   </ItemGroup>
 </Project>

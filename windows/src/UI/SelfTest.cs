@@ -47,6 +47,11 @@ namespace Tidy.UI
             Test("unsafe folders are refused", Refusals);
             Test("the undo log reads back exactly what it wrote", JsonRoundTrip);
             Test("hidden and system files are left alone", () => HiddenSkipped(work));
+            Test("update: version numbers are read and compared correctly", UpdateVersions);
+            Test("update: the newest release with a Tidy.exe is chosen, Mac-only, draft and pre-releases are ignored", UpdateFindLatest);
+            Test("update: asking GitHub gives the release, and a server error gives a plain message", UpdateCheckOnline);
+            Test("update: a good download is accepted; wrong size, checksum, version, file type or address is refused and deleted", () => UpdateDownload(work));
+            Test("update: a running Tidy.exe is replaced, the old one is kept as .old, and a failed swap changes nothing", () => UpdateSwap(work));
             Report.AppendLine().AppendLine($"{passed} passed, {failed} failed");
             File.WriteAllText(outFile, Report.ToString());
             try { Directory.Delete(work, true); } catch { } // test folder in %TEMP% only
@@ -597,6 +602,209 @@ namespace Tidy.UI
             Put(d, "visible.txt", "x");
             var plan = Planner.PlanSort(d);
             Check(plan.Moves.Count == 1 && plan.Moves[0].File.Name == "visible.txt", "only visible.txt is sorted, got " + string.Join(", ", plan.Moves.Select(m => m.File.Name)));
+        }
+
+        // ---------- In-app updates ----------
+
+        static void UpdateVersions()
+        {
+            Check(Updater.TryParseVersion("v1.5.0", out var a) && a == new Version(1, 5, 0), "v1.5.0");
+            Check(Updater.TryParseVersion("1.10.2", out var b) && b > a, "1.10.2 is newer than 1.5.0");
+            Check(Updater.TryParseVersion("v2.0", out var c) && c == new Version(2, 0, 0), "v2.0");
+            Check(!Updater.TryParseVersion("latest", out _) && !Updater.TryParseVersion("", out _) && !Updater.TryParseVersion("1.2.3.4", out _) && !Updater.TryParseVersion("v1.x", out _), "junk refused");
+            Check(Updater.Current.Major >= 1, "the running version is known: " + Updater.Current);
+        }
+
+        const string Digest = "0000000000000000000000000000000000000000000000000000000000000000";
+
+        internal static string ReleaseJson(string tag, string url, long size, string sha = null, bool draft = false, bool pre = false, string asset = "Tidy.exe")
+        {
+            return "{\"tag_name\":\"" + tag + "\",\"html_url\":\"https://github.com/offclmmt29/Tidy/releases/tag/" + tag + "\",\"draft\":" + (draft ? "true" : "false") + ",\"prerelease\":" + (pre ? "true" : "false") +
+                   ",\"assets\":[{\"name\":\"" + asset + "\",\"size\":" + size + ",\"browser_download_url\":\"" + url + "\"" + (sha != null ? ",\"digest\":\"sha256:" + sha + "\"" : "") + "}]}";
+        }
+
+        static void UpdateFindLatest()
+        {
+            string json = "[" + string.Join(",",
+                ReleaseJson("v1.3.0", "https://github.com/x/1.3", 10),
+                ReleaseJson("v1.6.0", "https://github.com/x/1.6", 20, Digest),
+                ReleaseJson("v1.9.0", "https://github.com/x/mac", 30, null, asset: "Tidy.dmg"),
+                ReleaseJson("v2.0.0", "https://github.com/x/draft", 40, null, draft: true),
+                ReleaseJson("v2.1.0", "https://github.com/x/pre", 50, null, pre: true),
+                ReleaseJson("v1.5.0", "https://github.com/x/1.5", 60)) + "]";
+            var r = Updater.FindLatest(json);
+            Check(r != null && r.Version == new Version(1, 6, 0) && r.Size == 20 && r.Sha256 == Digest && r.DownloadUrl.EndsWith("1.6"), "picked " + (r == null ? "nothing" : r.Tag));
+            Check(Updater.FindLatest("[]") == null, "no releases gives null");
+            bool threw = false;
+            try { Updater.FindLatest("not json"); } catch (UpdateException) { threw = true; }
+            Check(threw, "bad JSON gives a plain error");
+        }
+
+        /// <summary>A tiny web server on this PC that stands in for GitHub in the tests.</summary>
+        internal sealed class FakeGitHub : IDisposable
+        {
+            readonly System.Net.HttpListener listener = new System.Net.HttpListener();
+            public readonly string Base;
+            public Func<string, Tuple<int, byte[]>> Handler;
+            public FakeGitHub()
+            {
+                int port = 49200 + new Random().Next(0, 500);
+                Base = "http://localhost:" + port + "/";
+                listener.Prefixes.Add(Base);
+                listener.Start();
+                System.Threading.Tasks.Task.Run(() =>
+                {
+                    while (listener.IsListening)
+                    {
+                        System.Net.HttpListenerContext ctx;
+                        try { ctx = listener.GetContext(); } catch { return; }
+                        try
+                        {
+                            var r = Handler(ctx.Request.Url.AbsolutePath);
+                            ctx.Response.StatusCode = r.Item1;
+                            ctx.Response.OutputStream.Write(r.Item2, 0, r.Item2.Length);
+                        }
+                        catch { }
+                        try { ctx.Response.Close(); } catch { }
+                    }
+                });
+            }
+            public void Dispose() { try { listener.Stop(); listener.Close(); } catch { } }
+        }
+
+        internal static byte[] Utf8(string s) => Encoding.UTF8.GetBytes(s);
+
+        static void UpdateCheckOnline()
+        {
+            string oldApi = Updater.ApiUrl;
+            try
+            {
+                using (var gh = new FakeGitHub())
+                {
+                    Updater.ApiUrl = gh.Base + "releases";
+                    gh.Handler = path => Tuple.Create(200, Utf8("[" + ReleaseJson("v9.9.9", gh.Base + "dl/Tidy.exe", 5) + "]"));
+                    var r = Updater.CheckOnline();
+                    Check(r != null && r.Version == new Version(9, 9, 9), "found 9.9.9");
+                    gh.Handler = path => Tuple.Create(500, Utf8("oops"));
+                    string msg = null;
+                    try { Updater.CheckOnline(); } catch (UpdateException e) { msg = e.Message; }
+                    Check(msg != null && msg.Contains("500"), "server error gives a plain message: " + msg);
+                    gh.Handler = path => Tuple.Create(403, Utf8("rate limited"));
+                    msg = null;
+                    try { Updater.CheckOnline(); } catch (UpdateException e) { msg = e.Message; }
+                    Check(msg != null && msg.Contains("limiting"), "rate limit gives a plain message: " + msg);
+                }
+                Updater.ApiUrl = "http://localhost:1/releases"; // nothing there
+                string offline = null;
+                try { Updater.CheckOnline(); } catch (UpdateException e) { offline = e.Message; }
+                Check(offline != null && offline.Contains("Couldn't reach"), "no connection gives a plain message: " + offline);
+            }
+            finally { Updater.ApiUrl = oldApi; }
+        }
+
+        static string Sha(string path)
+        {
+            using (var sha = SHA256.Create())
+            using (var s = File.OpenRead(path))
+                return BitConverter.ToString(sha.ComputeHash(s)).Replace("-", "").ToLowerInvariant();
+        }
+
+        static void UpdateDownload(string work)
+        {
+            string real = Updater.CurrentExe; // the real Tidy.exe: a genuine Windows program with the right version inside
+            string plainText = Path.Combine(work, "notanexe.exe");
+            File.WriteAllText(plainText, "this is not a program");
+            string oldPrefix = Updater.TrustedPrefix;
+            try
+            {
+                using (var gh = new FakeGitHub())
+                {
+                    Updater.TrustedPrefix = gh.Base;
+                    gh.Handler = path => Tuple.Create(200, path.EndsWith("text.exe") ? File.ReadAllBytes(plainText) : File.ReadAllBytes(real));
+                    long size = new FileInfo(real).Length;
+                    string folder = Path.Combine(work, "dl");
+                    ReleaseInfo Make(string file, Version v = null, long? sz = null, string sha = null) => new ReleaseInfo
+                    { Tag = "v" + (v ?? Updater.Current), Version = v ?? Updater.Current, DownloadUrl = gh.Base + "dl/" + file, Size = sz ?? size, Sha256 = sha };
+
+                    double last = 0;
+                    string good = Updater.Download(Make("Tidy.exe", sha: Sha(real)), folder, p => last = p);
+                    Check(File.Exists(good) && new FileInfo(good).Length == size && last >= 0.99, "good download kept, progress reached " + last);
+
+                    void Refused(ReleaseInfo r, string contains)
+                    {
+                        string msg = null;
+                        try { Updater.Download(r, folder, null); } catch (UpdateException e) { msg = e.Message; }
+                        Check(msg != null && msg.Contains(contains), "expected '" + contains + "' but got: " + (msg ?? "no error"));
+                        Check(!File.Exists(Path.Combine(folder, "Tidy-" + r.Tag + ".exe")), "a refused download must be deleted");
+                    }
+                    File.Delete(good);
+                    Refused(Make("Tidy.exe", sz: size + 5), "wrong size");
+                    Refused(Make("Tidy.exe", sha: Digest), "checksum");
+                    Refused(Make("Tidy.exe", v: new Version(Updater.Current.Major + 1, 0, 0)), "not " + new Version(Updater.Current.Major + 1, 0, 0));
+                    Refused(Make("text.exe", sz: new FileInfo(plainText).Length), "isn't a Windows program");
+                    var evil = Make("Tidy.exe"); evil.DownloadUrl = "http://evil.example/Tidy.exe";
+                    string m2 = null;
+                    try { Updater.Download(evil, folder, null); } catch (UpdateException e) { m2 = e.Message; }
+                    Check(m2 != null && m2.Contains("isn't from the Tidy releases"), "a foreign address is refused: " + m2);
+                    gh.Handler = path => Tuple.Create(404, Utf8("gone"));
+                    string m3 = null;
+                    try { Updater.Download(Make("Tidy.exe"), folder, null); } catch (UpdateException e) { m3 = e.Message; }
+                    Check(m3 != null && m3.Contains("404"), "a missing file gives a plain message: " + m3);
+                }
+            }
+            finally { Updater.TrustedPrefix = oldPrefix; }
+        }
+
+        static void UpdateSwap(string work)
+        {
+            string real = Updater.CurrentExe;
+            string app = Path.Combine(work, "installed");
+            Directory.CreateDirectory(app);
+            string exe = Path.Combine(app, "Tidy.exe");
+            File.Copy(real, exe, true);
+            string newer = Path.Combine(work, "Tidy-new.exe");
+            File.Copy(real, newer, true);
+            using (var f = new FileStream(newer, FileMode.Append)) f.Write(new byte[] { 1, 2, 3, 4 }, 0, 4); // trailing bytes so we can tell new from old
+            long oldLen = new FileInfo(exe).Length, newLen = new FileInfo(newer).Length;
+            Check(newLen != oldLen, "test files differ");
+
+            // The old version is running while it is replaced, exactly like a real update.
+            var child = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe, "--sleep 20000") { UseShellExecute = false, CreateNoWindow = true });
+            try
+            {
+                System.Threading.Thread.Sleep(1500);
+                Check(!child.HasExited, "the old version is running");
+                Updater.Swap(newer, exe);
+                Check(new FileInfo(exe).Length == newLen, "Tidy.exe is now the new file");
+                Check(File.Exists(exe + ".old") && new FileInfo(exe + ".old").Length == oldLen, "the previous version is kept as Tidy.exe.old");
+                Check(!File.Exists(exe + ".new"), "no staging file is left");
+                Check(!child.HasExited, "the running copy was not disturbed");
+            }
+            finally
+            {
+                try { child.Kill(); child.WaitForExit(5000); } catch { }
+            }
+            Updater.CleanupOld(exe);
+            Check(!File.Exists(exe + ".old"), "the .old file is removed once nothing is using it");
+
+            // A swap that cannot finish must leave the app exactly as it was.
+            long before = new FileInfo(exe).Length;
+            bool threw = false;
+            try { Updater.Swap(Path.Combine(work, "missing.exe"), exe); } catch (UpdateException) { threw = true; }
+            Check(threw && new FileInfo(exe).Length == before && !File.Exists(exe + ".old"), "a missing download changes nothing");
+
+            threw = false;
+            try { Updater.Swap(newer, Path.Combine(work, "no-such-folder", "Tidy.exe")); } catch (UpdateException) { threw = true; }
+            Check(threw, "a folder that can't be written to gives a plain error");
+
+            // The target is locked so it cannot be renamed: the staged copy is removed and nothing changes.
+            using (var lockStream = new FileStream(exe, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                threw = false;
+                try { Updater.Swap(newer, exe); } catch (UpdateException) { threw = true; }
+                Check(threw, "a target that can't be renamed gives a plain error");
+            }
+            Check(!File.Exists(exe + ".new") && !File.Exists(exe + ".old") && new FileInfo(exe).Length == before, "after the failed swap nothing is left over and the app is unchanged");
         }
     }
 }
