@@ -310,12 +310,12 @@ namespace Tidy.UI
             model.Rules.NumberOn = true; model.Rules.NumberBefore = false;
             model.RulesVersion++; model.Replan();
             await Idle(model);
-            Expect(model.LiveCount == 2 && model.CanRename, "Rename: two files will change");
+            Expect(model.LiveCount == 3 && model.CanRename, "Rename: three files will change (the number rule counts every file)");
             Snap(window, outDir, "22-rename-preview");
 
             model.RenameNow();
             await Idle(model);
-            Expect(File.Exists(Path.Combine(r1, "Cebu 0001 01.jpg")) && File.Exists(Path.Combine(r1, "Cebu 0002 02.jpg")) && File.Exists(Path.Combine(r1, "notes.txt")), "Rename: the files have their new names");
+            Expect(File.Exists(Path.Combine(r1, "Cebu 0001 01.jpg")) && File.Exists(Path.Combine(r1, "Cebu 0002 02.jpg")) && File.Exists(Path.Combine(r1, "notes 03.txt")), "Rename: the files have their new names");
             Expect(File.Exists(Path.Combine(r1, "Trip", "IMG_0003.jpg")), "Rename: a subfolder file is left alone with subfolders off");
             Expect(!model.Rules.Any && model.LiveCount == 0, "Rename: the rules are cleared, so the new names are not renamed again");
             Expect(model.Notice != null && model.Notice.Kind == NoticeKind.Done && model.HasRenameUndo, "Rename: a done message with Undo");
@@ -323,9 +323,35 @@ namespace Tidy.UI
 
             model.UndoRename();
             await Idle(model);
-            Expect(File.Exists(Path.Combine(r1, "IMG_0001.jpg")) && File.Exists(Path.Combine(r1, "IMG_0002.jpg")) && !model.HasRenameUndo, "Rename: Undo put the old names back");
+            Expect(File.Exists(Path.Combine(r1, "IMG_0001.jpg")) && File.Exists(Path.Combine(r1, "IMG_0002.jpg")) && File.Exists(Path.Combine(r1, "notes.txt")) && !model.HasRenameUndo, "Rename: Undo put the old names back");
             Snap(window, outDir, "24-rename-undone");
 
+            // a large batch asks first: No changes nothing, Yes renames
+            string big = Path.Combine(demo, "RenameBig");
+            for (int i = 0; i < AppModel.RenameConfirmOver + 1; i++) Write(Noise(20, (ulong)(500 + i)), big, $"f{i:D3}.txt");
+            model.RemoveRenameFolder(r1);
+            await Idle(model);
+            model.AddRenameFolders(new[] { big });
+            await Idle(model);
+            model.Rules.AddOn = true; model.Rules.Before = "Z ";
+            model.RulesVersion++; model.Replan();
+            await Idle(model);
+            string asked = null;
+            model.ConfirmOverride = (title, text) => { asked = title; return false; };
+            model.RenameNow();
+            await Idle(model);
+            Expect(asked != null && File.Exists(Path.Combine(big, "f000.txt")) && !File.Exists(Path.Combine(big, "Z f000.txt")), "Rename: a large batch asks first, and No changes nothing (" + asked + ")");
+            model.ConfirmOverride = (title, text) => true;
+            model.RenameNow();
+            await Idle(model);
+            Expect(File.Exists(Path.Combine(big, "Z f000.txt")) && File.Exists(Path.Combine(big, "Z f" + AppModel.RenameConfirmOver.ToString("D3") + ".txt")), "Rename: Yes renames the whole large batch");
+            model.ConfirmOverride = null;
+            model.UndoRename();
+            await Idle(model);
+            model.RemoveRenameFolder(big);
+            await Idle(model);
+            model.AddRenameFolders(new[] { r1 });
+            await Idle(model);
             model.SetIncludeSubfolders(true);
             await Idle(model);
             Expect(model.RenameRows.Count == 4, "Rename: subfolders on lists the nested file too");
@@ -401,7 +427,7 @@ namespace Tidy.UI
                     Snap(sw, outDir, "22-settings-up-to-date");
                     Expect(sw.DetailsLabel == "What's new", "up to date: a What's new button is next to Check for updates");
                     sw.ClickDetails();
-                    Expect(sw.DetailsOpen == SettingsWindow.Details.Installed && sw.DetailEntries.Count == 1 && sw.DetailEntries[0].Version == Updater.Current && sw.DetailsText.Contains("Old folders"), "What's new lists the changes of the version you have: " + sw.DetailsText.Replace("\n", " | "));
+                    Expect(sw.DetailsOpen == SettingsWindow.Details.Installed && sw.DetailEntries.Count == 1 && sw.DetailEntries[0].Version == Updater.Current && sw.DetailsText.Contains("Rename tab"), "What's new lists the changes of the version you have: " + sw.DetailsText.Replace("\n", " | "));
                     await Pause(0.4);
                     Snap(sw, outDir, "22b-settings-whats-new");
                     sw.ClickDetails();
@@ -427,7 +453,7 @@ namespace Tidy.UI
                     Expect(sw.DetailsLabel == "See details", "an available update has a See details button next to Install update");
                     sw.ClickDetails();
                     await WaitFor(() => sw.DetailEntries != null);
-                    Expect(sw.DetailsOpen == SettingsWindow.Details.Update && sw.DetailEntries.Count == 5 && sw.DetailEntries[0].Version == actual && sw.DetailEntries[4].Version == new Version(1, 3, 0), "See details lists every version from the one you have up to the new one (" + sw.DetailEntries.Count + " versions)");
+                    Expect(sw.DetailsOpen == SettingsWindow.Details.Update && sw.DetailEntries.Count == 6 && sw.DetailEntries[0].Version == actual && sw.DetailEntries[5].Version == new Version(1, 3, 0), "See details lists every version from the one you have up to the new one (" + sw.DetailEntries.Count + " versions)");
                     Expect(sw.DetailsText.Contains("Tidy 1.5.0") && sw.DetailsText.Contains("Old folders"), "skipped versions are included, in plain words");
                     await Pause(0.4);
                     Snap(sw, outDir, "24b-settings-details");

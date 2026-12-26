@@ -9,7 +9,7 @@
 - Files that are open in another app are skipped and listed, and you can try again.
 - Undo last works as many times as you like, and still works after you close Tidy. It leaves a file alone if its old name is taken.
 - Hidden and system files, .git folders and Windows folders are never renamed.
-- Include Subfolder Contents has its own setting on Rename (off to begin with) and asks before renaming inside subfolders.
+- Include Subfolder Contents has its own setting on Rename (off to begin with) and, like a batch of more than 100 files, asks before renaming inside subfolders.
 ## 1.7.0
 - New: with Include Subfolder Contents on, once your files are sorted, Tidy moves the original subfolders (even empty ones) into one folder called Old folders, inside the folder you sorted. They keep their names and what is inside them.
 - Tidy's own folders (Images, Documents and so on) stay where they are, and the next sort skips Old folders.

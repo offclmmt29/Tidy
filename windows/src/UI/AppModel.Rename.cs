@@ -37,6 +37,9 @@ namespace Tidy.UI
         List<RenameRow> pendingRows = new List<RenameRow>();
         readonly Dictionary<string, HashSet<string>> diskNames = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
 
+        /// <summary>A batch of more files than this asks before it renames.</summary>
+        public const int RenameConfirmOver = 100;
+
         public IEnumerable<RenameRow> LiveRows => RenameRows.Where(r => r.WillRename);
         public int LiveCount => RenameRows.Count(r => r.WillRename);
         public bool CanRename => !Busy && !RenameScanning && LiveCount > 0;
@@ -167,11 +170,14 @@ namespace Tidy.UI
         {
             if (!CanRename) return;
             var live = LiveRows.ToList();
-            if (IncludeSubRename && live.Any(r => !FileOps.PathComparer.Equals(FileOps.Trim(r.Dir), FileOps.Trim(r.Root))))
+            bool inSubfolders = IncludeSubRename && live.Any(r => !FileOps.PathComparer.Equals(FileOps.Trim(r.Dir), FileOps.Trim(r.Root)));
+            if (inSubfolders || live.Count > RenameConfirmOver)
             {
-                if (!Confirm($"Rename {Fmt.Plural(live.Count, "file")} including subfolders?",
-                    "Files inside subfolders will be renamed too. Shortcuts, links and projects that point to the old names may stop working. Undo puts every name back."))
-                    return;
+                string title = $"Rename {Fmt.Plural(live.Count, "file")}" + (inSubfolders ? " including subfolders?" : "?");
+                string text = (live.Count > RenameConfirmOver ? $"That is a lot of files. Check the list first: one wrong rule would change {live.Count:N0} names. " : "")
+                    + (inSubfolders ? "Files inside subfolders will be renamed too. " : "")
+                    + "Shortcuts, links and projects that point to the old names may stop working. Undo puts every name back.";
+                if (!Confirm(title, text)) return;
             }
             StartRun(live, true);
         }
