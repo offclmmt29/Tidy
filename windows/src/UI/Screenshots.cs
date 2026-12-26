@@ -104,6 +104,7 @@ namespace Tidy.UI
 
                 await NewChecks(model, window, outDir, demo);
                 await SettingsChecks(model, window, outDir, demo);
+                await RenameChecks(model, window, outDir, demo);
                 App.Log($"CHECKS: {checksPassed} passed, {checksFailed} failed");
                 App.Log("screenshots finished");
             }
@@ -291,6 +292,48 @@ namespace Tidy.UI
         }
 
         /// <summary>The gear, the Settings window and the whole update flow, against a pretend GitHub on this PC.</summary>
+        /// <summary>The Rename tab: open it, add a folder, switch rules on, rename, check the files, undo.</summary>
+        static async Task RenameChecks(AppModel model, MainWindow window, string outDir, string demo)
+        {
+            string r1 = Path.Combine(demo, "RenameMe");
+            Write(Noise(200, 41), r1, "IMG_0001.jpg"); Write(Noise(210, 42), r1, "IMG_0002.jpg"); Write(Noise(220, 43), r1, "notes.txt");
+            Write(Noise(230, 44), r1, @"Trip\IMG_0003.jpg");
+            model.Tab = Tab.Rename;
+            await Idle(model);
+            Snap(window, outDir, "20-rename-empty");
+            model.AddRenameFolders(new[] { r1 });
+            await Idle(model);
+            Expect(model.RenameFolders.Count == 1 && model.RenameRows.Count == 3, "Rename: the folder is listed and only loose files are looked at");
+            Snap(window, outDir, "21-rename-folder");
+
+            model.Rules.ReplaceOn = true; model.Rules.Find = "IMG_"; model.Rules.With = "Cebu ";
+            model.Rules.NumberOn = true; model.Rules.NumberBefore = false;
+            model.RulesVersion++; model.Replan();
+            await Idle(model);
+            Expect(model.LiveCount == 2 && model.CanRename, "Rename: two files will change");
+            Snap(window, outDir, "22-rename-preview");
+
+            model.RenameNow();
+            await Idle(model);
+            Expect(File.Exists(Path.Combine(r1, "Cebu 0001 01.jpg")) && File.Exists(Path.Combine(r1, "Cebu 0002 02.jpg")) && File.Exists(Path.Combine(r1, "notes.txt")), "Rename: the files have their new names");
+            Expect(File.Exists(Path.Combine(r1, "Trip", "IMG_0003.jpg")), "Rename: a subfolder file is left alone with subfolders off");
+            Expect(!model.Rules.Any && model.LiveCount == 0, "Rename: the rules are cleared, so the new names are not renamed again");
+            Expect(model.Notice != null && model.Notice.Kind == NoticeKind.Done && model.HasRenameUndo, "Rename: a done message with Undo");
+            Snap(window, outDir, "23-rename-done");
+
+            model.UndoRename();
+            await Idle(model);
+            Expect(File.Exists(Path.Combine(r1, "IMG_0001.jpg")) && File.Exists(Path.Combine(r1, "IMG_0002.jpg")) && !model.HasRenameUndo, "Rename: Undo put the old names back");
+            Snap(window, outDir, "24-rename-undone");
+
+            model.SetIncludeSubfolders(true);
+            await Idle(model);
+            Expect(model.RenameRows.Count == 4, "Rename: subfolders on lists the nested file too");
+            model.Tab = Tab.Sort;
+            await Idle(model);
+            Expect(model.Tab == Tab.Sort, "Rename: back to Sort Folder");
+        }
+
         static async Task SettingsChecks(AppModel model, MainWindow window, string outDir, string demo)
         {
             foreach (var tab in new[] { Tab.Sort, Tab.Dupes })

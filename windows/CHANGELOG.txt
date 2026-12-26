@@ -1,3 +1,15 @@
+## 1.8.0
+- New: a Rename tab. Add folders, switch on the rules you want, and Tidy shows the old and new name of every file before anything changes.
+- Five rules that work together: Replace, Case, Remove, Add and Number. The extension (.jpg, .pdf) never changes.
+- Numbering can go by name or by date, and can start again in each folder.
+- A new name that is already taken gets (1), (2). Nothing is ever replaced, even by a hidden file.
+- Names that swap places, and changes of capital letters only, are renamed in two safe steps.
+- Names Windows would refuse are fixed or skipped with the reason: characters like : ? and *, reserved names like CON and NUL, empty names, names over 255 characters and paths over 260.
+- Right before renaming, Tidy checks every file. If one changed since the preview, nothing is renamed and you are told which.
+- Files that are open in another app are skipped and listed, and you can try again.
+- Undo last works as many times as you like, and still works after you close Tidy. It leaves a file alone if its old name is taken.
+- Hidden and system files, .git folders and Windows folders are never renamed.
+- Include Subfolder Contents has its own setting on Rename (off to begin with) and asks before renaming inside subfolders.
 ## 1.7.0
 - New: with Include Subfolder Contents on, once your files are sorted, Tidy moves the original subfolders (even empty ones) into one folder called Old folders, inside the folder you sorted. They keep their names and what is inside them.
 - Tidy's own folders (Images, Documents and so on) stay where they are, and the next sort skips Old folders.
