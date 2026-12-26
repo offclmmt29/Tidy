@@ -41,7 +41,7 @@ namespace Tidy.UI
         public StatusLine(string text, bool isError = false) { Text = text; IsError = isError; }
     }
 
-    public enum Tab { Sort, Dupes }
+    public enum Tab { Sort, Dupes, Rename }
     public enum ViewMode { Grid, List }
 
     public enum SortKind { Empty, Working, Preview, Done, Message }
@@ -86,7 +86,7 @@ namespace Tidy.UI
     }
 
     /// <summary>Everything the window shows, and what each button does. Same behaviour as the Mac app.</summary>
-    public sealed class AppModel
+    public sealed partial class AppModel
     {
         public static readonly AppModel Shared = new AppModel();
 
@@ -129,7 +129,7 @@ namespace Tidy.UI
         public bool IncludeSubSort { get; private set; }
         /// <summary>"Include Subfolder Contents" on Check Duplicates: its own setting, on to begin with.</summary>
         public bool IncludeSubDupes { get; private set; } = true;
-        public bool IncludeSubfolders => Tab == Tab.Sort ? IncludeSubSort : IncludeSubDupes;
+        public bool IncludeSubfolders => Tab == Tab.Sort ? IncludeSubSort : Tab == Tab.Rename ? IncludeSubRename : IncludeSubDupes;
         public StatusLine SortStatus = new StatusLine("");
         ViewMode viewMode = Settings.Get("viewMode") == "list" ? ViewMode.List : ViewMode.Grid;
         public ViewMode ViewMode
@@ -154,11 +154,11 @@ namespace Tidy.UI
             CompareFolders = Settings.GetList("compareFolders");
         }
 
-        public StatusLine Status => Tab == Tab.Sort ? SortStatus : CompareStatus;
+        public StatusLine Status => Tab == Tab.Sort ? SortStatus : Tab == Tab.Rename ? RenameStatus : CompareStatus;
 
         void SetStatus(string text, bool error = false)
         {
-            if (Tab == Tab.Sort) SortStatus = new StatusLine(text, error); else CompareStatus = new StatusLine(text, error);
+            if (Tab == Tab.Sort) SortStatus = new StatusLine(text, error); else if (Tab == Tab.Rename) RenameStatus = new StatusLine(text, error); else CompareStatus = new StatusLine(text, error);
             Notify(false);
         }
 
@@ -168,6 +168,7 @@ namespace Tidy.UI
         public void Choose()
         {
             if (Busy) return;
+            if (Tab == Tab.Rename) { ChooseRename(); return; }
             bool dupes = Tab == Tab.Dupes;
             var picked = Shell.PickFolders(Owner, dupes ? "Choose folders to check for duplicates" : "Choose folders to sort", dupes ? "Add" : "Choose", true, null);
             if (picked.Count == 0) return;
@@ -179,7 +180,8 @@ namespace Tidy.UI
         {
             var folders = paths.Where(FileOps.IsFolder).ToList();
             if (folders.Count == 0) { SetStatus("Drop a folder, not a file.", true); return; }
-            if (Tab != Tab.Sort) AddCompareFolders(folders); else AddSortFolders(folders);
+            if (Tab == Tab.Rename) AddRenameFolders(folders);
+            else if (Tab != Tab.Sort) AddCompareFolders(folders); else AddSortFolders(folders);
         }
 
         static bool CanRead(string folder)
@@ -219,6 +221,7 @@ namespace Tidy.UI
                     Progress = -1;
                     if (t.IsFaulted)
                     {
+                        RenameScanning = false;
                         App.Log("background work failed: " + t.Exception);
                         if (Tab == Tab.Sort && SortState.Kind == SortKind.Working) SortState = SortState.Empty;
                         if (Tab == Tab.Dupes && CompareState.Kind == CompareKind.Working) CompareState = CompareState.Empty;
@@ -241,6 +244,7 @@ namespace Tidy.UI
         public void SetIncludeSubfolders(bool on)
         {
             if (Busy || IncludeSubfolders == on) return;
+            if (Tab == Tab.Rename) { SetIncludeSubRename(on); return; }
             if (Tab == Tab.Sort)
             {
                 IncludeSubSort = on;
@@ -473,7 +477,7 @@ namespace Tidy.UI
             if (SortState.Kind == SortKind.Done)
                 logs = SortState.Jobs.Where(j => j.Outcome != null).SelectMany(j => j.Outcome.Logs).Where(FileOps.Exists).ToList();
             if (logs.Count == 0)
-                logs = SortFolders.Select(RunLog.Latest).Where(l => l != null).ToList();
+                logs = SortFolders.Select(f => RunLog.Latest(f)).Where(l => l != null).ToList();
             if (logs.Count == 0) { SetStatus("There's nothing to undo here.", true); return; }
             var missing = logs.SelectMany(RunLog.MissingRoots).FirstOrDefault();
             if (missing != null) { SetStatus($"Connect {missing} to undo. Nothing was changed.", true); return; }

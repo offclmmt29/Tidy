@@ -20,6 +20,7 @@ namespace Tidy.UI
         readonly Border noticeBar = new Border();
         readonly Border bottom = new Border();
         readonly ListBox page = new ListBox();
+        readonly RenameView renameView = new RenameView();
         readonly Grid dropOverlay = new Grid();
         readonly TextBlock workingLabel;
         double lastWidth;
@@ -68,6 +69,8 @@ namespace Tidy.UI
             Add(root, noticeBar, 2);
             Add(root, new Rectangle { Fill = Theme.Brush(Theme.Line) }, 3);
             Add(root, page, 4);
+            Add(root, renameView, 4);
+            renameView.Visibility = Visibility.Collapsed;
             Add(root, new Rectangle { Fill = Theme.Brush(Theme.Line) }, 5);
             Add(root, bottom, 6);
 
@@ -95,7 +98,7 @@ namespace Tidy.UI
                 e.Effects = ok ? DragDropEffects.Link : DragDropEffects.None;
                 if (ok && !model.Busy)
                 {
-                    dropText.Text = model.Tab == Tab.Sort ? "Drop folders to sort" : "Drop folders to check";
+                    dropText.Text = model.Tab == Tab.Sort ? "Drop folders to sort" : model.Tab == Tab.Rename ? "Drop folders to rename in" : "Drop folders to check";
                     dropOverlay.Visibility = Visibility.Visible;
                 }
                 e.Handled = true;
@@ -116,6 +119,7 @@ namespace Tidy.UI
             InputBindings.Add(new KeyBinding(new Command(model.Choose), Key.O, ModifierKeys.Control));
             InputBindings.Add(new KeyBinding(new Command(() => model.Tab = Tab.Sort), Key.D1, ModifierKeys.Control));
             InputBindings.Add(new KeyBinding(new Command(() => model.Tab = Tab.Dupes), Key.D2, ModifierKeys.Control));
+            InputBindings.Add(new KeyBinding(new Command(() => model.Tab = Tab.Rename), Key.D3, ModifierKeys.Control));
 
             SourceInitialized += (s, e) => Shell.DarkTitleBar(this, Theme.Bar);
             model.Changed += content => Render(content);
@@ -139,6 +143,10 @@ namespace Tidy.UI
 
         void RenderPage(bool keepScroll)
         {
+            bool rename = model.Tab == Tab.Rename;
+            page.Visibility = rename ? Visibility.Collapsed : Visibility.Visible;
+            renameView.Visibility = rename ? Visibility.Visible : Visibility.Collapsed;
+            if (rename) { renameView.Sync(); return; }
             double width = ContentWidth;
             lastWidth = width;
             object key = model.Tab == Tab.Sort ? (object)model.SortState : model.CompareState;
@@ -234,9 +242,9 @@ namespace Tidy.UI
         /// <summary>Row 2: the folder pills on one line, then "+" and the output / destination button with its short name above.</summary>
         void RenderPills()
         {
-            bool sort = model.Tab == Tab.Sort;
-            var folders = sort ? model.SortFolders.ToList() : model.CompareFolders.ToList();
-            Action<string> remove = sort ? (Action<string>)model.RemoveSortFolder : model.RemoveCompareFolder;
+            bool sort = model.Tab == Tab.Sort, rename = model.Tab == Tab.Rename;
+            var folders = sort ? model.SortFolders.ToList() : rename ? model.RenameFolders.ToList() : model.CompareFolders.ToList();
+            Action<string> remove = sort ? (Action<string>)model.RemoveSortFolder : rename ? (Action<string>)model.RemoveRenameFolder : model.RemoveCompareFolder;
 
             var g = new Grid();
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -286,12 +294,13 @@ namespace Tidy.UI
             add.Width = RowHeight; add.Height = RowHeight;
             add.Padding = new Thickness(0);
             add.FontSize = 18;
-            add.ToolTip = sort ? "Add folders to sort" : "Add folders to check";
+            add.ToolTip = sort ? "Add folders to sort" : rename ? "Add folders to rename files in" : "Add folders to check";
             add.VerticalAlignment = VerticalAlignment.Bottom;
             add.Margin = new Thickness(12, 0, 0, 0);
             Grid.SetColumn(add, 1);
             g.Children.Add(add);
 
+            if (rename) { pillsBar.Child = g; return; }
             string place = sort ? model.SortOutput : model.CompareDestination;
             var name = Ui.Text(place == null ? (sort ? "In each folder" : "Duplicates folder in each folder") : ShortPlace(place), 12, place == null ? Theme.Mute : Theme.Ink, FontWeights.SemiBold);
             name.VerticalAlignment = VerticalAlignment.Center;
@@ -367,7 +376,8 @@ namespace Tidy.UI
         {
             var row = Ui.Row(6,
                 TabButton("Sort Folder", "\uE8F1", model.Tab == Tab.Sort, () => model.Tab = Tab.Sort),
-                TabButton("Check Duplicates", "\uE8C8", model.Tab == Tab.Dupes, () => model.Tab = Tab.Dupes));
+                TabButton("Check Duplicates", "\uE8C8", model.Tab == Tab.Dupes, () => model.Tab = Tab.Dupes),
+                TabButton("Rename", "\uE8AC", model.Tab == Tab.Rename, () => model.Tab = Tab.Rename));
             var gear = Ui.Plain(new Border
             {
                 Width = RowHeight, Height = RowHeight, CornerRadius = new CornerRadius(8), Background = Brushes.Transparent,
@@ -441,6 +451,8 @@ namespace Tidy.UI
             row.Background = Brushes.Transparent;
             row.ToolTip = model.Tab == Tab.Sort
                 ? "On: files inside every subfolder are sorted too, straight into the type folders. Off: only files directly in each folder."
+                : model.Tab == Tab.Rename
+                ? "On: files inside every subfolder are renamed too. Off: only files directly in each folder."
                 : "On: copies are looked for inside subfolders too. Off: only files directly in each folder.";
             row.MouseLeftButtonUp += (s, e) => { if (!model.Busy) model.SetIncludeSubfolders(!model.IncludeSubfolders); };
             return row;
@@ -485,6 +497,12 @@ namespace Tidy.UI
                     buttons.Add(Ui.Button("Sort Another", model.SortAnother, primary: true, enabled: !model.Busy));
                 else
                     buttons.Add(Ui.Button("Move files", model.MoveFiles, primary: true, enabled: model.CanMove));
+            }
+            else if (model.Tab == Tab.Rename)
+            {
+                buttons.Add(Ui.Button("Undo last", model.UndoRename, enabled: model.CanRenameUndo));
+                int n = model.LiveCount;
+                buttons.Add(Ui.Button(n > 0 ? "Rename " + Fmt.Plural(n, "file") : "Rename", model.RenameNow, primary: true, enabled: model.CanRename));
             }
             else
             {

@@ -50,6 +50,13 @@ namespace Tidy.UI
             Test("folders inside another chosen folder are left out when subfolders are included", DropInnerTest);
             Test("the undo log knows which drives it needs", () => MissingRootsTest(work));
             Test("undo never replaces a file that took the old spot", () => UndoClash(work));
+            Test("Rename: files get their new names, hidden files are left alone, and Undo puts every name back", () => RenameRoundTrip(work));
+            Test("Rename: swapped names and case-only changes are renamed in two steps and never overwrite anything", () => RenameTwoStep(work));
+            Test("Rename: a taken name gets (1), even when the file with that name is hidden", () => RenameClash(work));
+            Test("Rename: a file that changed since the preview stops the whole run before anything is renamed", () => RenameChanged(work));
+            Test("Rename: a file that is open is skipped and listed, and renamed when you try again", () => RenameLocked(work));
+            Test("Rename: subfolders are included only when asked, and hidden folders such as .git are never entered", () => RenameSubfolders(work));
+            Test("Rename: Windows limits (bad characters, reserved names, empty and too long names) are handled", RenameLimits);
             Test("unsafe folders are refused", Refusals);
             Test("the undo log reads back exactly what it wrote", JsonRoundTrip);
             Test("hidden and system files are left alone", () => HiddenSkipped(work));
@@ -646,6 +653,154 @@ namespace Tidy.UI
             Check(o.Moved.Count == 2 && !o.HasPending && o.Logs.Count == 2, "results weren't combined");
             foreach (var log in o.Logs) RunLog.Undo(log);
             Check(File.Exists(Path.Combine(d, "a.txt")) && File.Exists(Path.Combine(d, "b.txt")), "undo didn't put both back");
+        }
+
+        // ---------- Rename ----------
+
+        static List<RenameRow> RenamePlan(string d, RenameRules rules, bool subs = false)
+        {
+            var rows = RenamePlanner.Scan(d, subs);
+            RenamePlanner.Plan(rows, rules, RenamePlanner.NamesOnDisk);
+            return rows;
+        }
+
+        static RenameOutcome RenameRun(List<RenameRow> rows, bool check = true)
+        {
+            var logs = new Dictionary<string, RunLog>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                return RenameRunner.Run(rows.Where(r => r.WillRename).ToList(),
+                    root => { if (!logs.TryGetValue(root, out var l)) logs[root] = l = new RunLog(root, DateTime.Now, RunLog.RenamePrefix); return l; }, check, null, null);
+            }
+            finally { foreach (var l in logs.Values) l.Close(); }
+        }
+
+        static string Names(string d) => string.Join(",", new DirectoryInfo(d).GetFiles().Where(f => !f.Name.StartsWith(".")).Select(f => f.Name).OrderBy(n => n, StringComparer.Ordinal));
+
+        static void RenameRoundTrip(string work)
+        {
+            var d = Dir(work, "ren1");
+            Put(d, "IMG_1.jpg", "1"); Put(d, "IMG_2.jpg", "2"); Put(d, "notes.txt", "n"); Put(d, ".hidden-IMG", "h");
+            var rows = RenamePlan(d, new RenameRules { ReplaceOn = true, Find = "img_", With = "Trip " });
+            Check(rows.Count == 3, "the hidden file was listed: " + rows.Count);
+            var o = RenameRun(rows);
+            Check(o.Done.Count == 2 && o.Skipped.Count == 0 && o.Changed.Count == 0, $"done {o.Done.Count}, skipped {o.Skipped.Count}");
+            Check(Names(d) == "Trip 1.jpg,Trip 2.jpg,notes.txt", "names: " + Names(d));
+            Check(File.Exists(Path.Combine(d, ".hidden-IMG")), "the hidden file was touched");
+            Check(RunLog.Latest(d) == null, "a rename left a Sort log, so Undo last on Sort would put it back");
+            var log = RunLog.Latest(d, RunLog.RenamePrefix);
+            Check(log != null, "no rename log");
+            Check(RunLog.Undo(log).Back == 2, "undo didn't put both back");
+            Check(Names(d) == "IMG_1.jpg,IMG_2.jpg,notes.txt", "after undo: " + Names(d));
+            Check(RunLog.Latest(d, RunLog.RenamePrefix) == null, "undo can run twice");
+        }
+
+        static void RenameTwoStep(string work)
+        {
+            var d = Dir(work, "ren2");
+            Put(d, "a.txt", "A", 5); Put(d, "01 a.txt", "B", 1); Put(d, "Photo.JPG", "P");
+            // a.txt is the older file, so it becomes "01 a.txt", the name the other file gives up
+            var rows = RenamePlan(d, new RenameRules { NumberOn = true, NumberBefore = true, ByDate = true, Digits = 2 });
+            Check(rows.Where(r => r.OldName == "a.txt").Single().TwoStep, "the swap wasn't marked as two steps");
+            var o = RenameRun(rows);
+            Check(o.Done.Count == 3 && o.Skipped.Count == 0, $"done {o.Done.Count}, skipped {o.Skipped.Count}");
+            var content = new DirectoryInfo(d).GetFiles().Where(f => !f.Name.StartsWith(".")).ToDictionary(f => f.Name, f => File.ReadAllText(f.FullName));
+            Check(content.Count == 3, "a file went missing: " + Names(d));
+            Check(content.Values.OrderBy(v => v).SequenceEqual(new[] { "A", "B", "P" }), "contents changed");
+            Check(RunLog.Undo(RunLog.Latest(d, RunLog.RenamePrefix)).Failed == 0, "undo failed");
+            Check(Names(d) == "01 a.txt,Photo.JPG,a.txt" && File.ReadAllText(Path.Combine(d, "a.txt")) == "A", "after undo: " + Names(d));
+            // case only: Windows needs a way round to change the capitals of a name
+            var rows2 = RenamePlan(d, new RenameRules { CaseOn = true, Case = CaseMode.Lower });
+            var photo = rows2.Single(r => r.OldName == "Photo.JPG");
+            Check(photo.WillRename && photo.TwoStep && photo.NewName == "photo.JPG", "case-only: " + photo.NewName + " " + photo.State);
+            var o2 = RenameRun(rows2);
+            Check(o2.Skipped.Count == 0, "case-only change was skipped");
+            Check(new DirectoryInfo(d).GetFiles("photo.JPG").Single().Name == "photo.JPG", "the capitals didn't change: " + Names(d));
+        }
+
+        static void RenameClash(string work)
+        {
+            var d = Dir(work, "ren3");
+            Put(d, "copy a.txt", "new"); Put(d, "a.txt", "old"); Put(d, "b1.txt", "b1"); Put(d, "b2.txt", "b2"); Put(d, ".b.txt", "hidden");
+            var rows = RenamePlan(d, new RenameRules { ReplaceOn = true, Find = "copy ", With = "" });
+            var o = RenameRun(rows);
+            Check(o.Done.Count == 1, "done " + o.Done.Count);
+            Check(File.ReadAllText(Path.Combine(d, "a.txt")) == "old", "an existing file was replaced");
+            Check(File.ReadAllText(Path.Combine(d, "a (1).txt")) == "new", "the renamed file didn't get (1)");
+            // two files get the same name, and a hidden file already has it
+            var e = Dir(work, "ren3b");
+            Put(e, "b1.txt", "b1"); Put(e, "b2.txt", "b2"); Put(e, "b.txt", "hidden");
+            File.SetAttributes(Path.Combine(e, "b.txt"), FileAttributes.Hidden);
+            var rows2 = RenamePlan(e, new RenameRules { RemoveOn = true, Chars = "12" });
+            RenameRun(rows2);
+            Check(Names(e) == "b (1).txt,b (2).txt,b.txt", "names: " + Names(e));
+            Check(File.ReadAllText(Path.Combine(e, "b.txt")) == "hidden", "the hidden file was replaced");
+        }
+
+        static void RenameChanged(string work)
+        {
+            var d = Dir(work, "ren4");
+            Put(d, "a.txt", "a"); Put(d, "b.txt", "b"); Put(d, "c.txt", "c");
+            var rows = RenamePlan(d, new RenameRules { AddOn = true, Before = "X " });
+            File.AppendAllText(Path.Combine(d, "b.txt"), "changed in another app");
+            var o = RenameRun(rows);
+            Check(o.Changed.Count == 1 && o.Done.Count == 0, $"changed {o.Changed.Count}, done {o.Done.Count}");
+            Check(Names(d) == "a.txt,b.txt,c.txt", "something was renamed: " + Names(d));
+            File.Delete(Path.Combine(d, "c.txt"));
+            var rows2 = RenamePlan(d, new RenameRules { AddOn = true, Before = "X " });
+            File.Delete(Path.Combine(d, "a.txt"));
+            var o2 = RenameRun(rows2);
+            Check(o2.Changed.Count == 1 && Names(d) == "b.txt", "a vanished file didn't stop the run: " + Names(d));
+        }
+
+        static void RenameLocked(string work)
+        {
+            var d = Dir(work, "ren5");
+            Put(d, "a.txt", "a"); Put(d, "b.txt", "b");
+            var rows = RenamePlan(d, new RenameRules { AddOn = true, Before = "X " });
+            RenameOutcome o;
+            using (new FileStream(Path.Combine(d, "a.txt"), FileMode.Open, FileAccess.Read, FileShare.None))
+                o = RenameRun(rows);
+            Check(o.Done.Count == 1 && o.Skipped.Count == 1 && o.MissingDrive == null, $"done {o.Done.Count}, skipped {o.Skipped.Count}");
+            Check(o.Skipped[0].row.OldName == "a.txt" && File.Exists(Path.Combine(d, "a.txt")), "the open file was renamed");
+            var again = RenameRun(o.Skipped.Select(s => s.row).ToList());
+            Check(again.Done.Count == 1, "try again didn't rename it");
+            Check(Names(d) == "X a.txt,X b.txt", "names: " + Names(d));
+        }
+
+        static void RenameSubfolders(string work)
+        {
+            var d = Dir(work, "ren6");
+            Put(d, "top.txt", "t"); Put(d, @"sub\deep.txt", "d"); Put(d, @".git\config.txt", "g"); Put(d, @"sub\.secret.txt", "s");
+            var flat = RenamePlan(d, new RenameRules { AddOn = true, Before = "X " }, false);
+            Check(flat.Count == 1, "loose files only: " + flat.Count);
+            var deep = RenamePlan(d, new RenameRules { AddOn = true, Before = "X " }, true);
+            Check(deep.Count == 2 && deep.All(r => !r.Dir.Contains(".git")), "subfolders: " + deep.Count);
+            RenameRun(deep);
+            Check(File.Exists(Path.Combine(d, @"sub\X deep.txt")) && File.Exists(Path.Combine(d, "X top.txt")), "nested file wasn't renamed in place");
+            Check(File.Exists(Path.Combine(d, @".git\config.txt")) && File.Exists(Path.Combine(d, @"sub\.secret.txt")), "a hidden thing was renamed");
+            Check(Directory.GetFiles(d, ".tidy-app-rename-*").Length == 1, "the log is in the chosen folder");
+            Check(RunLog.Undo(RunLog.Latest(d, RunLog.RenamePrefix)).Back == 2 && File.Exists(Path.Combine(d, @"sub\deep.txt")), "undo didn't reach the subfolder");
+        }
+
+        static void RenameLimits()
+        {
+            RenameRow Row(string name, string dir = @"C:\Pictures") => new RenameRow { File = new FileItem(Path.Combine(dir, name), 1, DateTime.Now), Root = dir, Dir = dir };
+            var rows = new List<RenameRow> { Row("report.pdf"), Row("x.pdf"), Row("IMG_1.jpg"), Row(new string('a', 250) + ".txt") };
+            RenamePlanner.Plan(rows, new RenameRules { ReplaceOn = true, Find = "report", With = "CON" });
+            Check(rows[0].State == RowState.Skipped && rows[0].Why == "Reserved Windows name", "reserved name: " + rows[0].State);
+            RenamePlanner.Plan(rows, new RenameRules { ReplaceOn = true, Find = "IMG_", With = "Day: 1/2 " });
+            Check(rows[2].Fixed && rows[2].NewName == "Day- 1-2 1.jpg", "bad characters: " + rows[2].NewName);
+            RenamePlanner.Plan(rows, new RenameRules { RemoveOn = true, First = 9 });
+            Check(rows[1].State == RowState.Skipped && rows[1].Why == "Empty name", "empty name");
+            RenamePlanner.Plan(rows, new RenameRules { AddOn = true, After = "bbbbbbbb" });
+            Check(rows[3].Why == "Name too long", "long name: " + rows[3].Why);
+            var deep = new List<RenameRow> { Row("a.txt", @"C:\" + new string('d', 250)) };
+            RenamePlanner.Plan(deep, new RenameRules { AddOn = true, After = "bbb" });
+            Check(deep[0].Why != null && deep[0].Why.StartsWith("Full path"), "long path: " + deep[0].Why);
+            var nums = new List<RenameRow> { Row("a.jpg"), Row("b.jpg") };
+            RenamePlanner.Plan(nums, new RenameRules { NumberOn = true, Start = -5, Digits = 99 });
+            Check(nums[0].NewName == "a 000000.jpg", "number limits: " + nums[0].NewName);
         }
 
         static void SpaceCheck(string work)

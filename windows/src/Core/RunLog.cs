@@ -17,6 +17,9 @@ namespace Tidy.Core
     {
         public const string Prefix = ".tidy-app-log-";
         public const string UndonePrefix = ".tidy-app-undone-";
+        /// <summary>Renames keep their own logs, so "Undo last" on Sort never puts back a rename or the other way round.</summary>
+        public const string RenamePrefix = ".tidy-app-rename-";
+        public const string RenameUndonePrefix = ".tidy-app-renameundone-";
 
         public string Path { get; }
         readonly FileStream stream;
@@ -29,9 +32,9 @@ namespace Tidy.Core
         public static RunLog Append(string log) =>
             new RunLog(log, new FileStream(log, FileMode.Append, FileAccess.Write, FileShare.Read));
 
-        public RunLog(string folder, DateTime date)
+        public RunLog(string folder, DateTime date, string prefix = Prefix)
         {
-            string target = FileOps.FreeName(System.IO.Path.Combine(folder, $"{Prefix}{date.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture)}.jsonl"));
+            string target = FileOps.FreeName(System.IO.Path.Combine(folder, $"{prefix}{date.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture)}.jsonl"));
             for (int i = 0; ; i++)
             {
                 try
@@ -71,12 +74,12 @@ namespace Tidy.Core
         public void Close() { try { stream.Dispose(); } catch { } }
 
         /// <summary>The most recent run in this folder that hasn't been undone.</summary>
-        public static string Latest(string folder)
+        public static string Latest(string folder, string prefix = Prefix)
         {
             try
             {
-                return new DirectoryInfo(folder).EnumerateFiles(Prefix + "*")
-                    .Where(f => f.Name.StartsWith(Prefix, StringComparison.Ordinal))
+                return new DirectoryInfo(folder).EnumerateFiles(prefix + "*")
+                    .Where(f => f.Name.StartsWith(prefix, StringComparison.Ordinal))
                     .OrderByDescending(f => f.LastWriteTimeUtc)
                     .Select(f => f.FullName).FirstOrDefault();
             }
@@ -139,8 +142,11 @@ namespace Tidy.Core
                 catch { result.Failed++; }
             }
             foreach (var folder in made) FileOps.RemoveIfEmpty(folder);
-            string done = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(log),
-                System.IO.Path.GetFileName(log).Replace(Prefix, UndonePrefix));
+            string logName = System.IO.Path.GetFileName(log);
+            string doneName = logName.StartsWith(RenamePrefix, StringComparison.Ordinal)
+                ? RenameUndonePrefix + logName.Substring(RenamePrefix.Length)
+                : logName.Replace(Prefix, UndonePrefix);
+            string done = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(log), doneName);
             try { FileOps.MoveNoReplace(log, done); } catch { }
             return result;
         }
