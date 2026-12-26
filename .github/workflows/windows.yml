@@ -105,14 +105,28 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $tag = if ("${{ github.event_name }}" -eq "release") { "${{ github.event.release.tag_name }}" } else { "v${{ steps.v.outputs.version }}" }
-          # The Mac build may be creating the same release right now: wait for it, or create it.
-          for ($i = 0; $i -lt 30; $i++) {
+          # The Mac build runs only when something outside windows/ changed. Wait for its release only then.
+          $macBuildRuns = $false
+          if ("${{ github.event_name }}" -eq "push") {
+            $files = gh api "repos/${{ github.repository }}/commits/${{ github.sha }}" --jq '.files[].filename'
+            if ($LASTEXITCODE -ne 0) { $macBuildRuns = $true }  # can't tell: keep the old, patient behaviour
+            foreach ($f in $files) {
+              if ($f -notmatch '^(windows/|\.github/workflows/windows\.yml$|README\.md$|VERSION$)') { $macBuildRuns = $true }
+            }
+          }
+          $tries = if ($macBuildRuns) { 30 } else { 1 }
+          for ($i = 0; $i -lt $tries; $i++) {
             gh release view $tag *> $null
             if ($LASTEXITCODE -eq 0) { break }
-            if ($i -eq 29) {
+            if ($i -eq $tries - 1) {
               gh release create $tag --target "${{ github.sha }}" --title "Tidy ${{ steps.v.outputs.version }}" --notes "Windows: download Tidy.exe. Mac: the Mac version of this update is not out yet; the previous release has Tidy.dmg."
             }
-            Start-Sleep -Seconds 20
+            if ($tries -gt 1) { Start-Sleep -Seconds 20 }
+          }
+          if ("${{ github.event_name }}" -eq "push") {
+            # A push without a new VERSION must not replace the Tidy.exe people may be installing right now.
+            $has = gh release view $tag --json assets --jq '.assets[].name' | Where-Object { $_ -eq "Tidy.exe" }
+            if ($has) { "Release $tag already has Tidy.exe; leaving it alone (bump VERSION to publish a new one)."; exit 0 }
           }
           gh release upload $tag dist/Tidy.exe --clobber
           if ($LASTEXITCODE -ne 0) { throw "Upload failed" }
