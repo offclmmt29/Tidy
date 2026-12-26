@@ -934,15 +934,30 @@ namespace Tidy.UI
         /// <summary>A tiny web server on this PC that stands in for GitHub in the tests.</summary>
         internal sealed class FakeGitHub : IDisposable
         {
-            readonly System.Net.HttpListener listener = new System.Net.HttpListener();
+            static readonly Random PortPicker = new Random();
+            readonly System.Net.HttpListener listener;
             public readonly string Base;
             public Func<string, Tuple<int, byte[]>> Handler;
             public FakeGitHub()
             {
-                int port = 49200 + new Random().Next(0, 500);
-                Base = "http://localhost:" + port + "/";
-                listener.Prefixes.Add(Base);
-                listener.Start();
+                // A port can already be taken by something else on the PC, so try a few until one starts.
+                System.Net.HttpListener started = null;
+                string baseUrl = null;
+                for (int attempt = 0; started == null; attempt++)
+                {
+                    int port;
+                    lock (PortPicker) port = 49200 + PortPicker.Next(0, 5000);
+                    baseUrl = "http://localhost:" + port + "/";
+                    var l = new System.Net.HttpListener();
+                    try { l.Prefixes.Add(baseUrl); l.Start(); started = l; }
+                    catch (System.Net.HttpListenerException)
+                    {
+                        try { l.Close(); } catch { }
+                        if (attempt >= 20) throw;
+                    }
+                }
+                listener = started;
+                Base = baseUrl;
                 System.Threading.Tasks.Task.Run(() =>
                 {
                     while (listener.IsListening)
